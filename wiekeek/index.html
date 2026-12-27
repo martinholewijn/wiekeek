@@ -26,11 +26,14 @@ form{background:var(--vlak);border:1px solid var(--lijn);border-radius:10px;padd
 label{display:block;margin-top:12px;font-weight:600;font-size:15px}label input,label select{width:100%;margin-top:4px;font-weight:400}form p{color:var(--zacht);font-size:14px;margin:4px 0}
 .knoppen{flex-wrap:wrap;display:flex;gap:8px;margin-top:16px}.wis{color:var(--fout);border-color:var(--fout)}.wisja{background:var(--fout);border-color:var(--fout);color:var(--bg);font-weight:600}
 dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);border-radius:12px;padding:18px;width:min(440px,calc(100vw - 32px))}dialog::backdrop{background:#000a}dialog h2{font-size:18px;margin:0 0 8px}dialog p{margin:8px 0;overflow-wrap:anywhere}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}.tabs button{padding:0 4px;font-size:15px}.tabs [aria-pressed=true]{background:var(--accvlak);border-color:var(--acc);color:var(--acc);font-weight:600}
 #meer{width:100%}.rij{display:flex;align-items:center;gap:8px;margin-bottom:8px}.rij p{flex:1;margin:0}
 </style></head><body><main>
-<header><h1>Wie keek wat <small id="versie" style="display:block;font-size:13px;font-weight:400;color:var(--zacht)"></small></h1><button id="wieopen" hidden>Wie is wie</button><button id="open">Instellingen</button></header>
-<form id="form" hidden autocomplete="off">
-<h2>Koppelen</h2><p>De sleutels blijven in je Home Assistant en worden nooit meer getoond.</p>
+<header><h1>Wie keek wat <small id="versie" style="display:block;font-size:13px;font-weight:400;color:var(--zacht)"></small></h1><button id="open">Instellingen</button></header>
+<section id="instel" hidden aria-label="Instellingen">
+<div class="tabs"><button data-tab="form" aria-pressed="true">Koppelingen</button><button data-tab="plexform" aria-pressed="false">Plex</button><button data-tab="wieform" aria-pressed="false">Wie is wie</button></div>
+<form id="form" autocomplete="off">
+<h2>Koppelingen</h2><p>De sleutels blijven in je Home Assistant en worden nooit meer getoond.</p>
 <label>Adres van Overseerr<input name="ou" type="url" required></label>
 <label>API-sleutel van Overseerr<input name="os" type="password" autocomplete="new-password"></label><p>In Overseerr: Instellingen → Algemeen.</p>
 <label>Adres van Tautulli<input name="tu" type="url" required></label>
@@ -40,16 +43,16 @@ dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);bo
 <label>API-sleutel van Radarr<input name="rs" type="password" autocomplete="new-password"></label>
 <label>Adres van Sonarr<input name="su" type="url"></label>
 <label>API-sleutel van Sonarr<input name="ss" type="password" autocomplete="new-password"></label>
-<h2 style="margin-top:20px">Plex</h2><p id="plexstand"></p>
-<label>Adres van Plex<input name="pu" type="url"></label>
-<div class="knoppen"><button type="button" id="plexknop">Koppelen met Plex</button></div>
-<p id="plexuitleg" role="status" style="font-size:16px;color:inherit"></p>
 <p id="formfout" class="fout" role="alert"></p>
-<div class="knoppen"><button class="hoofd" id="opslaan">Testen en opslaan</button><button type="button" id="sluit">Sluiten</button></div></form>
+<div class="knoppen"><button class="hoofd" id="opslaan">Testen en opslaan</button></div><p id="formgoed" role="status"></p></form>
+<form id="plexform" hidden autocomplete="off"><h2>Plex</h2><p id="plexstand"></p>
+<label>Adres van Plex<input name="pu" type="url"></label>
+<div class="knoppen"><button class="hoofd" id="plexknop">Koppelen met Plex</button></div>
+<p id="plexuitleg" role="status" style="font-size:16px;color:inherit"></p></form>
 <form id="wieform" hidden autocomplete="off"><h2>Wie is wie</h2>
 <p>Kies bij elke kijker uit Plex wie dat in Overseerr is. Heeft iemand meer accounts, kies dan twee keer dezelfde persoon.</p><div id="wiekijkers"></div>
 <h2 style="margin-top:24px">Namen in de app</h2><p>Laat leeg om de naam uit Overseerr te houden.</p><div id="wienamen"></div>
-<p id="wiefout" class="fout" role="alert"></p><div class="knoppen"><button class="hoofd" id="wieopslaan">Opslaan</button><button type="button" id="wiesluit">Sluiten</button></div></form>
+<p id="wiefout" class="fout" role="alert"></p><div class="knoppen"><button class="hoofd" id="wieopslaan">Opslaan</button></div><p id="wiegoed" role="status"></p></form></section>
 <section id="lijstdeel" hidden>
 <input id="zoek" type="search" placeholder="Zoek op titel" aria-label="Zoek op titel">
 <div class="filters">
@@ -109,29 +112,35 @@ function toon(){const z=$('zoek').value.trim().toLowerCase(),w=$('wie').value,g=
  $('info').textContent=l.length?`${l.length} ${l.length==1?'titel':'titels'}${vol?' · '+vol:''}. Bijgewerkt ${dag(data.bijgewerkt)}.`:'Geen titels gevonden met deze filters.';$('meer').hidden=l.length<=max}
 async function laad(){clearTimeout(timer);let wacht=60000;
  try{const d=await(await fetch('api/data')).json(),anders=d.bijgewerkt!=data.bijgewerkt;data=d;$('versie').textContent='versie '+d.versie;
- if(!d.ingesteld)await formulier();
- $('lijstdeel').hidden=!d.bijgewerkt;$('ververs').disabled=d.bezig;$('ververs').textContent=d.bezig?'Bezig…':'Verversen';
- $('wieopen').hidden=!d.bijgewerkt;$('melding').className=d.fout?'fout':'info';$('melding').textContent=d.fout||d.let_op||(d.ingesteld&&!d.bijgewerkt?'Gegevens worden opgehaald. De eerste keer kan dit even duren.':'');
+ if(!d.ingesteld&&$('instel').hidden)await instellingen();
+ $('lijstdeel').hidden=!d.bijgewerkt||!$('instel').hidden;$('open').hidden=!d.ingesteld;$('ververs').disabled=d.bezig;$('ververs').textContent=d.bezig?'Bezig…':'Verversen';
+ $('melding').className=d.fout?'fout':'info';$('melding').textContent=d.fout||d.let_op||(d.ingesteld&&!d.bijgewerkt?'Gegevens worden opgehaald. De eerste keer kan dit even duren.':'');
  if(d.bijgewerkt&&anders){const w=$('wie').value,n=[...new Set(d.items.flatMap(namen))].sort((a,b)=>a.localeCompare(b,'nl'));
  $('wie').innerHTML='<option value="">Alle aanvragers</option>'+n.map(x=>`<option value="${esc('n:'+x)}">${esc(x)}</option>`).join('')+'<option value="-">Niet via Overseerr</option>';$('wie').value=w;if($('wie').selectedIndex<0)$('wie').value='';toon()}
  if(d.bezig)wacht=1500}catch{$('melding').className='fout';$('melding').textContent='De app is niet bereikbaar.'}timer=setTimeout(laad,wacht)}
-async function formulier(){if(!$('form').hidden)return;const c=await(await fetch('api/instellingen')).json(),f=$('form');
+let hoogte=0;
+function tab(t){for(const b of document.querySelectorAll('[data-tab]')){b.setAttribute('aria-pressed',b.dataset.tab==t);$(b.dataset.tab).hidden=b.dataset.tab!=t}}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
+// Instellingen is een eigen scherm: de lijst is dan niet zichtbaar.
+async function instellingen(){hoogte=scrollY;await Promise.all([formulier(),wiescherm()]);tab('form');$('lijstdeel').hidden=true;$('instel').hidden=false;$('open').textContent='Terug naar lijst';scrollTo(0,0)}
+function terug(){$('instel').hidden=true;$('lijstdeel').hidden=!data.bijgewerkt;$('open').textContent='Instellingen';scrollTo(0,hoogte)}
+async function formulier(){const c=await(await fetch('api/instellingen')).json(),f=$('form'),q=$('plexform');
  for(const[a,u,s,p]of[['overseerr','ou','os',5055],['tautulli','tu','ts',8181],['radarr','ru','rs',7878],['sonarr','su','ss',8989]]){f[u].value=c[a].url;f[u].placeholder=`http://192.168.1.x:${p}`;f[s].value='';f[s].placeholder=c[a].heeft_sleutel?'Opgeslagen, leeg laten om te houden':''}
- f.pu.value=c.plex.url||(c.overseerr.url?`http://${new URL(c.overseerr.url).hostname}:32400`:'');f.pu.placeholder='http://192.168.1.x:32400';
+ q.pu.value=c.plex.url||(c.overseerr.url?`http://${new URL(c.overseerr.url).hostname}:32400`:'');q.pu.placeholder='http://192.168.1.x:32400';
  $('plexstand').textContent=c.plex.heeft_sleutel?'Gekoppeld. Ook wat je in Plex als gezien markeert, telt mee.':'Koppel Plex om ook mee te tellen wat je in Plex als gezien markeert of keek voordat Tautulli er was.';
  $('plexknop').textContent=c.plex.heeft_sleutel?'Opnieuw koppelen':'Koppelen met Plex';$('plexuitleg').textContent='';
- $('formfout').textContent='';$('wieform').hidden=true;f.hidden=false}
+ $('formfout').textContent=$('formgoed').textContent=''}
 let plexklok;
-$('plexknop').onclick=async()=>{clearTimeout(plexklok);const u=$('plexuitleg');u.className='';u.textContent='Code ophalen…';let tot=Date.now()+14*6e4;
+$('plexform').onsubmit=async e=>{e.preventDefault();clearTimeout(plexklok);const u=$('plexuitleg');u.className='';u.textContent='Code ophalen…';let tot=Date.now()+14*6e4;
  const mis=t=>{u.className='fout';u.textContent=t};
  try{const r=await post('api/plex/start'),d=await r.json();if(!r.ok)return mis(d.fout);
  u.innerHTML=`Ga naar <a href="https://plex.tv/link" target="_blank" rel="noopener" style="color:var(--acc)">plex.tv/link</a>, log in als eigenaar van de server en vul deze code in: <strong style="font-size:24px;letter-spacing:.12em">${esc(d.code)}</strong>`;
- const kijk=async()=>{if($('form').hidden||Date.now()>tot)return;try{const r=await post('api/plex/klaar',{url:$('form').pu.value}),d=await r.json();
+ const kijk=async()=>{if($('instel').hidden||Date.now()>tot)return;try{const r=await post('api/plex/klaar',{url:$('plexform').pu.value}),d=await r.json();
   if(!r.ok)return mis(d.fout);if(d.klaar){u.textContent='';$('plexstand').textContent='Gekoppeld. De gegevens worden bijgewerkt.';$('plexknop').textContent='Opnieuw koppelen';return laad()}}catch{}plexklok=setTimeout(kijk,4000)};plexklok=setTimeout(kijk,4000)}catch{mis('De app is niet bereikbaar.')}};
 const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-Wiekeek':'1'},body:JSON.stringify(b||{})});
-$('form').onsubmit=async e=>{e.preventDefault();const f=e.target;$('opslaan').disabled=true;$('formfout').textContent='';
+$('form').onsubmit=async e=>{e.preventDefault();const f=e.target;$('opslaan').disabled=true;$('formfout').textContent=$('formgoed').textContent='';
  try{const r=await post('api/instellingen',{overseerr:{url:f.ou.value,sleutel:f.os.value},tautulli:{url:f.tu.value,sleutel:f.ts.value},radarr:{url:f.ru.value,sleutel:f.rs.value},sonarr:{url:f.su.value,sleutel:f.ss.value}});
- if(r.ok){f.os.value=f.ts.value=f.rs.value=f.ss.value='';f.hidden=true;laad()}else $('formfout').textContent=(await r.json()).fout}catch{$('formfout').textContent='De app is niet bereikbaar.'}$('opslaan').disabled=false};
+ if(r.ok){f.os.value=f.ts.value=f.rs.value=f.ss.value='';if(!data.ingesteld)terug();await formulier();$('formgoed').textContent='Opgeslagen.';laad()}else $('formfout').textContent=(await r.json()).fout}catch{$('formfout').textContent='De app is niet bereikbaar.'}$('opslaan').disabled=false};
 let wis=null;
 $('lijst').addEventListener('click',async e=>{const b=e.target.closest('[data-volg]');if(!b)return;const h=data.items.find(x=>x.id==b.dataset.volg).beheer;b.disabled=true;b.textContent='Bezig…';let t='';
  try{const r=await post('api/volgen',{id:h.id,titel:h.titel});if(!r.ok)t=(await r.json()).fout}catch{t='De app is niet bereikbaar.'}
@@ -152,16 +161,15 @@ $('lijst').addEventListener('click',e=>{const b=e.target.closest('[data-wis]');i
  $('vraagtekst').innerHTML=p.map(x=>`<p>${esc(x)}</p>`).join('')+let_op.map(x=>`<p class="fout">${esc(x)}</p>`).join('');$('vraagfout').textContent='';$('wisja').disabled=false;$('vraag').showModal()});
 $('wisnee').onclick=()=>$('vraag').close();
 $('wisja').onclick=async()=>{$('wisja').disabled=true;$('vraagfout').textContent='';try{const r=await post('api/verwijderen',!$('overalrij').hidden&&$('overal').checked?{...wis,wat:'overal'}:wis);if(r.ok){$('vraag').close();laad();return}$('vraagfout').textContent=(await r.json()).fout}catch{$('vraagfout').textContent='Geen antwoord gekregen. Controleer eerst of er al iets gewist is.'}};
-$('wieopen').onclick=async()=>{const f=$('wieform');if(!f.hidden){f.hidden=true;return}$('wiefout').textContent='';
+async function wiescherm(){$('wiefout').textContent=$('wiegoed').textContent='';
  const p=await(await fetch('api/personen')).json(),op=(a,b)=>a.naam.localeCompare(b.naam,'nl'),g=p.gekozen.kijkers||{},n=p.gekozen.namen||{},naam=i=>p.aanvragers.find(a=>a.id==i)?.naam;
+ $('wieopslaan').hidden=!p.kijkers;if(!p.kijkers){$('wiekijkers').innerHTML='<p>De namen verschijnen hier zodra de lijst is opgehaald.</p>';$('wienamen').innerHTML='';return}
  p.kijkers.sort(op);p.aanvragers.sort(op);
  $('wiekijkers').innerHTML=p.kijkers.map(k=>`<label>${esc(k.naam)}<select data-kijker="${esc(k.id)}"><option value="">Automatisch: ${k.vanzelf?esc(naam(k.vanzelf)):'niet herkend'}</option>${p.aanvragers.map(a=>`<option value="${esc(a.id)}"${g[k.id]==a.id?' selected':''}>${esc(a.naam)}</option>`).join('')}<option value="geen"${g[k.id]=='geen'?' selected':''}>Niemand uit Overseerr</option></select></label>`).join('')||'<p>Nog geen kijkers gevonden.</p>';
- $('wienamen').innerHTML=p.aanvragers.map(a=>`<label>${esc(a.naam)}<input data-naam="${esc(a.id)}" maxlength="60" value="${esc(n[a.id]||'')}" placeholder="${esc(a.naam)}"></label>`).join('');
- $('form').hidden=true;f.hidden=false};
-$('wiesluit').onclick=()=>$('wieform').hidden=true;
-$('wieform').onsubmit=async e=>{e.preventDefault();$('wieopslaan').disabled=true;$('wiefout').textContent='';const pak=(q,a)=>Object.fromEntries([...document.querySelectorAll(q)].map(x=>[x.dataset[a],x.value]));
- try{const r=await post('api/personen',{kijkers:pak('[data-kijker]','kijker'),namen:pak('[data-naam]','naam')});if(r.ok){$('wieform').hidden=true;laad()}else $('wiefout').textContent=(await r.json()).fout}catch{$('wiefout').textContent='De app is niet bereikbaar.'}$('wieopslaan').disabled=false};
-$('open').onclick=()=>$('form').hidden?formulier():$('form').hidden=true;$('sluit').onclick=()=>$('form').hidden=true;
+ $('wienamen').innerHTML=p.aanvragers.map(a=>`<label>${esc(a.naam)}<input data-naam="${esc(a.id)}" maxlength="60" value="${esc(n[a.id]||'')}" placeholder="${esc(a.naam)}"></label>`).join('');}
+$('wieform').onsubmit=async e=>{e.preventDefault();$('wieopslaan').disabled=true;$('wiefout').textContent=$('wiegoed').textContent='';const pak=(q,a)=>Object.fromEntries([...document.querySelectorAll(q)].map(x=>[x.dataset[a],x.value]));
+ try{const r=await post('api/personen',{kijkers:pak('[data-kijker]','kijker'),namen:pak('[data-naam]','naam')});if(r.ok){$('wiegoed').textContent='Opgeslagen. De lijst wordt bijgewerkt.';laad()}else $('wiefout').textContent=(await r.json()).fout}catch{$('wiefout').textContent='De app is niet bereikbaar.'}$('wieopslaan').disabled=false};
+$('open').onclick=()=>$('instel').hidden?instellingen():terug();
 $('ververs').onclick=async()=>{await post('api/ververs');laad()};
 $('meer').onclick=()=>{max+=60;toon()};for(const i of['zoek','soort','wie','kijk','plek','volg'])$(i).addEventListener('input',()=>{max=60;toon()});
 laad();
