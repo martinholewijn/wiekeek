@@ -58,9 +58,9 @@ dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);bo
 <div class="filters">
 <select id="soort" aria-label="Soort"><option value="">Films en series</option><option value="film">Films</option><option value="serie">Series</option></select>
 <select id="wie" aria-label="Aangevraagd door"></select>
-<select id="kijk" aria-label="Gekeken"><option value="">Wel/niet gekeken</option><option value="klaar">Helemaal gezien</option><option value="vrager">Aanvrager is klaar</option><option value="iemand">Minstens één is klaar</option><option value="nooit">Door niemand gekeken</option><option value="aanvrager">Aanvrager keek nog niet</option><option value="ander">Alleen anderen keken</option></select>
+<select id="kijk" aria-label="Gekeken"><option value="">Wel/niet gekeken</option><option value="klaar">Helemaal gezien</option><option value="vrager">Aanvrager is klaar</option><option value="iemand">Minstens één is klaar</option><option value="bezig">Nog bezig</option><option value="nooit">Door niemand gekeken</option><option value="aanvrager">Aanvrager keek nog niet</option><option value="ander">Alleen anderen keken</option></select>
 <select id="plek" aria-label="Aanwezig"><option value="plex">Op Plex of wacht</option><option value="">Ook verwijderd</option></select>
-<select id="volg" aria-label="Volgorde" style="grid-column:1/-1"><option value="gekeken">Laatst gekeken eerst</option><option value="nieuw">Nieuwste eerst</option><option value="oud">Langst niet gekeken eerst</option><option value="groot">Grootste eerst</option><option value="titel">Titel A–Z</option></select>
+<select id="volg" aria-label="Volgorde" style="grid-column:1/-1"><option value="gekeken">Laatst gekeken eerst</option><option value="begin">Laatst begonnen eerst</option><option value="nieuw">Nieuwste eerst</option><option value="oud">Langst niet gekeken eerst</option><option value="groot">Grootste eerst</option><option value="titel">Titel A–Z</option></select>
 </div><div class="rij"><p class="info" id="info" role="status"></p><button id="ververs">Verversen</button></div><div id="lijst"></div><button id="meer" hidden>Meer tonen</button></section>
 <p id="melding" class="info" role="status"></p>
 </main>
@@ -70,6 +70,7 @@ const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>`&#
 let data={items:[]},max=60,timer;
 const dag=t=>{if(!t)return'';const d=new Date(t*1000),n=new Date(),v=Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-new Date(d.getFullYear(),d.getMonth(),d.getDate()))/864e5);
  return v==0?'vandaag '+d.toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'}):v==1?'gisteren':d.toLocaleDateString('nl-NL',{day:'numeric',month:'short',year:d.getFullYear()==n.getFullYear()?undefined:'numeric'})};
+const datum=t=>t?new Date(t*1000).toLocaleDateString('nl-NL',{day:'numeric',month:'short',year:'numeric'}):'';
 const hoever=(k,s)=>k.nu?'kijkt nu':!k.op?'gemarkeerd als gezien in Plex':[k.aflevering,k.af?(s=='film'?'uitgekeken':''):k.procent+'%'].filter(Boolean).join(', ');
 const gb=b=>!b?'':b>=1e12?(b/1e12).toLocaleString('nl-NL',{maximumFractionDigits:2})+' TB':(b/1e9).toLocaleString('nl-NL',{maximumFractionDigits:1})+' GB';
 // Sonarr en Radarr weten de echte grootte; Tautulli alleen als er geen koppeling is.
@@ -82,6 +83,9 @@ const klaar=(k,i)=>i.soort=='film'?k.af:!!i.beheer?.op_schijf&&k.gezien==i.behee
 // Iedereen klaar: iemand keek, en niemand is nog onderweg.
 const allen=i=>i.kijkers.length>0&&i.kijkers.every(k=>klaar(k,i));
 const vragers=i=>i.aanvragers.length>0&&i.aanvragers.every(a=>a.kijker!=null&&klaar(i.kijkers[a.kijker],i));
+// Begonnen maar nog niet uit. Van een gewiste serie valt dat niet te zeggen; zonder Sonarr telt de laatste aflevering.
+const onderweg=i=>i.kijkers.filter(k=>k.begin&&(i.soort=='film'||!i.beheer?!k.af:i.beheer.op_schijf&&!klaar(k,i)));
+const data_van=(k,i)=>[k.begin&&'begonnen '+datum(k.begin),klaar(k,i)?k.uit&&(k.op?'uitgekeken ':'gezien ')+datum(k.uit):k.op&&'laatst gekeken '+datum(k.op)].filter(Boolean).join(' · ');
 const stand=(k,i)=>i.soort=='film'||!i.beheer?'':!i.beheer.op_schijf?'':klaar(k,i)?'alles gezien tot nu toe':`${k.gezien} van ${i.beheer.op_schijf} gezien`;
 // Lopende serie zonder bestanden: blijft zichtbaar, met wie hem aanvroeg.
 const loopt=i=>i.soort=='serie'&&!!i.beheer&&i.beheer.volgt&&!i.beheer.afgelopen;
@@ -97,17 +101,17 @@ function beheer(i){const b=i.beheer;if(!b)return'';const r=[];
 function kaart(i){const k=i.kijkers[0],a=i.aanvragers;
  const p=/^\/[\w.-]+$/.test(i.poster)?`<img class="poster" loading="lazy" alt="" src="https://image.tmdb.org/t/p/w185${i.poster}">`:`<div class="poster" aria-hidden="true">${esc([...i.titel][0]||'?')}</div>`;
  return `<details data-id="${i.id}"><summary>${p}<div class="mid"><div class="titel">${esc(i.titel)} <small>${i.jaar||''} ${i.soort}</small></div>${pil(i)}
-<dl><dt>Aangevraagd</dt><dd>${a.length?`${esc(namen(i).join(', '))} <small>${dag(a[0].op)}</small>`:'<small>niet via Overseerr</small>'}</dd>
-<dt>Laatst gezien</dt><dd>${k?`${esc(k.naam)} <small>${[dag(k.op),hoever(k,i.soort),stand(k,i)].filter(Boolean).join(' · ')}</small>`:'<small>nog door niemand</small>'}</dd>${ruimte(i)?`<dt>Schijfruimte</dt><dd>${gb(ruimte(i))}</dd>`:''}</dl></div></summary>
-<div class="meer">${a.length?`<h3>Aangevraagd door</h3><table>${a.map(x=>`<tr><td>${esc(x.naam)}${x.seizoenen.length?` <small>seizoen ${x.seizoenen.join(', ')}</small>`:''}</td><td><small>${dag(x.op)}${x.gekeken?'':' · keek nog niet'}</small></td></tr>`).join('')}</table>`:''}
-<h3>Gekeken door</h3>${i.kijkers.length?`<table>${i.kijkers.map(x=>`<tr><td>${esc(x.naam)}${i.soort=='serie'?` <small>${stand(x,i)||afl(x.afleveringen)+' uitgekeken'}</small>`:''}</td><td><small>${[dag(x.op),hoever(x,i.soort)].filter(Boolean).join(' · ')}</small></td></tr>${x.mist?.length?`<tr><td colspan="2" style="text-align:left"><small>Nog niet gezien: ${x.mist.join(', ')}${i.beheer.op_schijf-x.gezien>x.mist.length?' en meer':''}</small></td></tr>`:''}`).join('')}</table>`:'Nog niemand.'}
-${i.toegevoegd?`<h3>Op Plex</h3>sinds ${dag(i.toegevoegd)}`:''}${beheer(i)}</div></details>`}
+<dl><dt>Aangevraagd</dt><dd>${a.length?`${esc(namen(i).join(', '))} <small>${datum(a[0].op)}</small>`:'<small>niet via Overseerr</small>'}</dd>
+<dt>Laatst gezien</dt><dd>${k?`${esc(k.naam)} <small>${[datum(k.op||k.uit),hoever(k,i.soort),stand(k,i)].filter(Boolean).join(' · ')}</small>`:'<small>nog door niemand</small>'}</dd>${onderweg(i).length?`<dt>Nog bezig</dt><dd>${onderweg(i).map(k=>`${esc(k.naam)} <small>sinds ${datum(k.begin)}</small>`).join(', ')}</dd>`:''}${ruimte(i)?`<dt>Schijfruimte</dt><dd>${gb(ruimte(i))}</dd>`:''}</dl></div></summary>
+<div class="meer">${a.length?`<h3>Aangevraagd door</h3><table>${a.map(x=>`<tr><td>${esc(x.naam)}${x.seizoenen.length?` <small>seizoen ${x.seizoenen.join(', ')}</small>`:''}</td><td><small>${datum(x.op)}${x.gekeken?'':' · keek nog niet'}</small></td></tr>`).join('')}</table>`:''}
+<h3>Gekeken door</h3>${i.kijkers.length?`<table>${i.kijkers.map(x=>`<tr><td>${esc(x.naam)}${i.soort=='serie'?` <small>${stand(x,i)||afl(x.afleveringen)+' uitgekeken'}</small>`:''}</td><td><small>${hoever(x,i.soort)}</small></td></tr>${data_van(x,i)?`<tr><td colspan="2" style="text-align:left"><small>${data_van(x,i)}</small></td></tr>`:''}${x.mist?.length?`<tr><td colspan="2" style="text-align:left"><small>Nog niet gezien: ${x.mist.join(', ')}${i.beheer.op_schijf-x.gezien>x.mist.length?' en meer':''}</small></td></tr>`:''}`).join('')}</table>`:'Nog niemand.'}
+${i.toegevoegd?`<h3>Op Plex</h3>sinds ${datum(i.toegevoegd)}`:''}${beheer(i)}</div></details>`}
 function toon(){const z=$('zoek').value.trim().toLowerCase(),w=$('wie').value,g=$('kijk').value,laatst=i=>i.kijkers[0]?.op||0,nieuw=i=>i.toegevoegd||i.aanvragers[0]?.op||0;
  const open=new Set([...document.querySelectorAll('details[open]')].map(d=>d.dataset.id));
  let l=data.items.filter(i=>(!z||i.titel.toLowerCase().includes(z))&&(!$('soort').value||i.soort==$('soort').value)&&(!$('plek').value||i.op_plex||loopt(i))
  &&(!w||(w=='-'?!i.aanvragers.length:i.aanvragers.some(a=>'n:'+a.naam==w)))
- &&(!g||(g=='klaar'?allen(i):g=='vrager'?vragers(i):g=='iemand'?i.kijkers.some(k=>klaar(k,i)):g=='nooit'?!i.kijkers.length:i.aanvragers.length&&(g=='aanvrager'?i.aanvragers.some(a=>!a.gekeken):i.kijkers.length&&i.aanvragers.every(a=>!a.gekeken)))));
- const s={gekeken:(a,b)=>(b.kijkers[0]?.nu||0)-(a.kijkers[0]?.nu||0)||laatst(b)-laatst(a)||nieuw(b)-nieuw(a),nieuw:(a,b)=>nieuw(b)-nieuw(a),oud:(a,b)=>(laatst(a)||nieuw(a))-(laatst(b)||nieuw(b)),groot:(a,b)=>ruimte(b)-ruimte(a),titel:(a,b)=>a.titel.localeCompare(b.titel,'nl')};
+ &&(!g||(g=='klaar'?allen(i):g=='vrager'?vragers(i):g=='bezig'?onderweg(i).length>0:g=='iemand'?i.kijkers.some(k=>klaar(k,i)):g=='nooit'?!i.kijkers.length:i.aanvragers.length&&(g=='aanvrager'?i.aanvragers.some(a=>!a.gekeken):i.kijkers.length&&i.aanvragers.every(a=>!a.gekeken)))));
+ const s={gekeken:(a,b)=>(b.kijkers[0]?.nu||0)-(a.kijkers[0]?.nu||0)||laatst(b)-laatst(a)||nieuw(b)-nieuw(a),nieuw:(a,b)=>nieuw(b)-nieuw(a),oud:(a,b)=>(laatst(a)||nieuw(a))-(laatst(b)||nieuw(b)),begin:(a,b)=>Math.max(0,...b.kijkers.map(k=>k.begin))-Math.max(0,...a.kijkers.map(k=>k.begin)),groot:(a,b)=>ruimte(b)-ruimte(a),titel:(a,b)=>a.titel.localeCompare(b.titel,'nl')};
  l.sort(s[$('volg').value]);$('lijst').innerHTML=l.slice(0,max).map(kaart).join('');
  document.querySelectorAll('details').forEach(d=>d.open=open.has(d.dataset.id));
  const tel=s=>{const g=new Map();for(const i of l)if(i.soort==s)g.set(i.beheer?'b'+i.beheer.id:'i'+i.id,ruimte(i));return[...g.values()].reduce((a,b)=>a+b,0)},ts=tel('serie'),tf=tel('film');

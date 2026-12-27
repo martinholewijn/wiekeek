@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSIE = "1.7.1"  # gelijk houden met config.yaml
+VERSIE = "1.8.0"  # gelijk houden met config.yaml
 HIER = os.path.dirname(os.path.abspath(__file__))
 CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
 POORT = int(os.environ.get("POORT", "8099"))
@@ -123,13 +123,15 @@ def plex_alles(cfg, pad, **par):
 def plex_gezien(cfg):
     """Wat Plex zelf als gezien kent. Dat dekt ook handmatig markeren en kijken van voor Tautulli."""
     namen = {a["id"]: a.get("name") or "" for a in plex(cfg, "/accounts").get("Account") or []}
-    eigen, films = [], set()
+    eigen, films = [], {}
     for lib in plex(cfg, "/library/sections").get("Directory") or []:
         pad = f"/library/sections/{lib['key']}/all"
         if lib.get("type") == "movie":
-            films |= {str(m["ratingKey"]) for m in plex_alles(cfg, pad, type=1) if getal(m.get("viewCount"))}
+            films.update({str(m["ratingKey"]): getal(m.get("lastViewedAt"))
+                          for m in plex_alles(cfg, pad, type=1) if getal(m.get("viewCount"))})
         elif lib.get("type") == "show":
-            eigen += [(str(m.get("grandparentRatingKey")), getal(m.get("parentIndex")), getal(m.get("index")))
+            eigen += [(str(m.get("grandparentRatingKey")), getal(m.get("parentIndex")), getal(m.get("index")),
+                       getal(m.get("lastViewedAt")))
                       for m in plex_alles(cfg, pad, type=4) if getal(m.get("viewCount"))]
     anderen = [h for h in plex_alles(cfg, "/status/sessions/history/all", sort="viewedAt:desc")
                if h.get("accountID") not in (0, 1, None) and h.get("type") in ("movie", "episode")]
@@ -148,15 +150,18 @@ def verrijk_met_plex(items, p):
         it["kijkers"].append(k)
         return k
 
-    for rk, s, e in p["afleveringen"]:
+    for rk, s, e, op in p["afleveringen"]:
         it = op_rk.get(("serie", rk))
         if it:
-            kijker(it, p["eigenaar"])["_af"].add((s, e))
-    for rk in p["films"]:
+            k = kijker(it, p["eigenaar"])
+            if (s, e) not in k["_af"]:  # wat Tautulli al kent, heeft daar de juiste datum
+                k["_af"].add((s, e))
+                k["uit"] = max(k["uit"], op)
+    for rk, op in p["films"].items():
         it = op_rk.get(("film", rk))
         if it:
             k = kijker(it, p["eigenaar"])
-            k["af"], k["procent"] = True, 100
+            k["af"], k["procent"], k["uit"] = True, 100, k["uit"] or op
     for h in p["anderen"]:
         naam = p["namen"].get(h["accountID"])
         film = h["type"] == "movie"
@@ -169,6 +174,8 @@ def verrijk_met_plex(items, p):
             k["af"], k["procent"] = True, 100
         else:
             k["_af"].add((getal(h.get("parentIndex")), getal(h.get("index"))))
+        gezien_op = getal(h.get("viewedAt"))
+        k["begin"], k["uit"] = vroegste(k["begin"], gezien_op), max(k["uit"], gezien_op)
         if not k["_tautulli"] and getal(h.get("viewedAt")) > k["op"]:
             k["op"] = getal(h.get("viewedAt"))
             k["aflevering"] = "" if film else f"S{getal(h.get('parentIndex'))} A{getal(h.get('index'))}"
@@ -287,8 +294,13 @@ def titels_ophalen(cfg, sleutels):
     return cache
 
 
+def vroegste(a, b):
+    return min(a, b) if a and b else a or b
+
+
 def nieuwe_kijker(naam, nr, namen):
     return {"naam": naam, "op": 0, "procent": 0, "af": False, "nu": False, "aflevering": "",
+            "begin": 0, "uit": 0,  # eerste keer gestart, laatste keer iets uitgekeken
             "_af": set(), "_id": nr, "_namen": namen, "_tautulli": False}
 
 
@@ -394,6 +406,9 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
             code = "S%d A%d" % nummer if it["soort"] == "serie" else ""
             if af and code:
                 k["_af"].add(nummer)
+            k["begin"] = vroegste(k["begin"], getal(h.get("started")) or getal(h.get("date")))
+            if af:
+                k["uit"] = max(k["uit"], op)
             if it["soort"] == "film":
                 k["af"] = k["af"] or af
                 k["procent"] = max(k["procent"], pct)
@@ -409,7 +424,8 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
 def voeg_kijkers_samen(a, b):
     """Twee accounts van dezelfde persoon worden een kijker."""
     nieuwst, ander = (a, b) if (a["nu"], a["op"]) >= (b["nu"], b["op"]) else (b, a)
-    uit = {**nieuwst, "_af": a["_af"] | b["_af"], "nu": a["nu"] or b["nu"]}
+    uit = {**nieuwst, "_af": a["_af"] | b["_af"], "nu": a["nu"] or b["nu"],
+           "begin": vroegste(a["begin"], b["begin"]), "uit": max(a["uit"], b["uit"])}
     if not nieuwst["aflevering"] and not ander["aflevering"]:  # film
         uit["af"], uit["procent"] = a["af"] or b["af"], max(a["procent"], b["procent"])
     return uit
