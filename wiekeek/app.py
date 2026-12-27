@@ -512,6 +512,34 @@ def overal_weg(cfg, s):
         raise Fout(f"De serie is uit Sonarr en van de schijf verwijderd, maar niet uit Overseerr. {e}")
 
 
+def volg_nieuwe(vraag, wie):
+    """Laat Sonarr alleen nieuwe afleveringen ophalen, niets wat al is uitgezonden."""
+    cfg = lees("instellingen.json", {})
+    nr = vraag.get("id")
+    if type(nr) is not int or not ingevuld(cfg, "sonarr"):
+        raise Fout("Ongeldige invoer")
+    with wisslot:
+        s = arr(cfg, "sonarr", f"/series/{nr}")
+        if s.get("title") != vraag.get("titel"):
+            raise Fout("De serie is intussen veranderd. Ververs en probeer het opnieuw.")
+        es = arr(cfg, "sonarr", f"/episode?seriesId={nr}")
+        seizoenen = [x for x in s.get("seasons") or [] if x["seasonNumber"] > 0]
+        if not seizoenen:
+            raise Fout("Sonarr kent nog geen seizoenen van deze serie.")
+        # Al uitgezonden en niet gevolgd (of de hele serie stond uit): dat moet zo blijven.
+        oud = [e for e in es if not e.get("hasFile") and 0 < tijd(e.get("airDateUtc")) <= time.time()
+               and not (e.get("monitored") and s.get("monitored"))]
+        ids = [e["id"] for e in oud]
+        if any(e.get("monitored") for e in oud):
+            arr(cfg, "sonarr", "/episode/monitor", "PUT", {"episodeIds": ids, "monitored": False})
+        max(seizoenen, key=lambda x: x["seasonNumber"])["monitored"] = True
+        s["monitored"], s["monitorNewItems"] = True, "all"
+        arr(cfg, "sonarr", f"/series/{nr}", "PUT", s)
+        if ids:  # een seizoen aanzetten zet in Sonarr ook alle oude afleveringen aan
+            arr(cfg, "sonarr", "/episode/monitor", "PUT", {"episodeIds": ids, "monitored": False})
+    print(f"Nieuwe afleveringen volgen aangezet door {wie or 'onbekend'}: {s['title']}", flush=True)
+
+
 def verwijder(vraag, wie):
     """Wist bestanden. Eerst niet meer volgen, anders worden ze meteen opnieuw gedownload."""
     cfg = lees("instellingen.json", {})
@@ -793,6 +821,9 @@ class Web(BaseHTTPRequestHandler):
                     staat["bezig"] = True
                     wekker.set()
                 return self.stuur(200, uit)
+            elif self.path == "/api/volgen":
+                mag(lees("instellingen.json", {}), wie)
+                volg_nieuwe(json.loads(body), self.headers.get("X-Remote-User-Name"))
             elif self.path == "/api/verwijderen":
                 mag(lees("instellingen.json", {}), wie)
                 verwijder(json.loads(body), self.headers.get("X-Remote-User-Name"))
