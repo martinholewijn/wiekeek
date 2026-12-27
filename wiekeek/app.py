@@ -22,6 +22,8 @@ TITEL_BEWAARTIJD = 30 * 86400
 slot = threading.Lock()
 wekker = threading.Event()
 wisslot = threading.Lock()
+na_wissen = {}  # (soort, id) -> [wat, aantal keer gekeken]: Overseerr moet dit nog bijwerken
+SNEL = int(os.environ.get("SNEL", "120"))  # na wissen vaker kijken of Plex de titel kwijt is
 gezien = {}  # Sonarr-id -> afleveringen (seizoen, nummer) die iemand heeft uitgekeken
 staat = {"items": [], "bijgewerkt": None, "fout": None, "let_op": None, "bezig": False}
 
@@ -379,7 +381,36 @@ def verwijder(vraag, wie):
             arr(cfg, app, *stap2)
         except Fout as e:
             raise Fout(f"Het wissen is niet (helemaal) gelukt; controleer {app.capitalize()}. {e}")
+    na_wissen[(soort, nr)] = [wat, 0]
     print(f"Gewist door {wie or 'onbekend'}: {vraag['titel']} ({soort}, {wat}, {aantal})", flush=True)
+
+
+def werk_overseerr_bij(cfg, items):
+    """Overseerr kijkt zelf maar eens per dag of iets nog bestaat. Start die controle nu.
+
+    Dat heeft pas zin als Plex de titel kwijt is; tot die tijd blijft hij 'beschikbaar'.
+    Verzoeken blijven bij deze controle staan.
+    """
+    op_plex = {(it["soort"], it["beheer"]["id"]) for it in items if it["op_plex"] and it["beheer"]}
+    klaar = []
+    for sleutel, stand in list(na_wissen.items()):
+        stand[1] += 1
+        if (stand[1] >= 3) if stand[0] == "gezien" else (sleutel not in op_plex):
+            klaar.append(sleutel)
+        elif stand[1] > 15:
+            na_wissen.pop(sleutel, None)
+            print("Plex toont een gewiste titel nog steeds; Overseerr werkt later zelf bij.", flush=True)
+    if not klaar:
+        return
+    taken = overseerr(cfg, "/settings/jobs")
+    if any(t.get("id") == "availability-sync" and t.get("running") for t in taken):
+        return  # volgende ronde opnieuw
+    c = cfg["overseerr"]
+    haal("Overseerr", f"{c['url']}/api/v1/settings/jobs/availability-sync/run",
+         {"X-Api-Key": c["sleutel"]}, "POST", {})
+    for sleutel in klaar:
+        na_wissen.pop(sleutel, None)
+    print("Overseerr gevraagd de beschikbaarheid bij te werken.", flush=True)
 
 
 def ingevuld(cfg, a):
@@ -426,6 +457,8 @@ def ververs():
             gezien.clear()
             gezien.update(nieuw_gezien)
             staat.update(items=items, bijgewerkt=int(time.time()), fout=None, let_op=let_op)
+        if na_wissen and not let_op:
+            werk_overseerr_bij(cfg, items)
     except Fout as e:
         staat["fout"] = str(e)
     except Exception as e:  # de lus moet blijven draaien
@@ -439,7 +472,7 @@ def lus():
     while True:
         wekker.clear()
         ververs()
-        wekker.wait(VERVERS)
+        wekker.wait(SNEL if na_wissen else VERVERS)
 
 
 # ---------- webserver ----------
