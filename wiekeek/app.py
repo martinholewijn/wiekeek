@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+VERSIE = "1.5.0"  # gelijk houden met config.yaml
 HIER = os.path.dirname(os.path.abspath(__file__))
 CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
 POORT = int(os.environ.get("POORT", "8099"))
@@ -793,7 +794,7 @@ class Web(BaseHTTPRequestHandler):
         elif pad == "/api/data":
             cfg = lees("instellingen.json", {})
             with slot:
-                self.stuur(200, {**staat, "ingesteld": compleet(cfg)})
+                self.stuur(200, {**staat, "ingesteld": compleet(cfg), "versie": VERSIE})
         elif pad == "/api/instellingen":  # geeft nooit een sleutel terug
             cfg = lees("instellingen.json", {})
             self.stuur(200, {a: {"url": cfg.get(a, {}).get("url", ""),
