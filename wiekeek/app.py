@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Wie keek wat: toont wie een titel aanvroeg (Overseerr) en wie hem keek (Tautulli).
+
+Leest alleen gegevens; verandert of verwijdert niets in Overseerr, Tautulli of Plex.
+"""
+import json, os, re, threading, time, unicodedata
+import urllib.error, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
+POORT = int(os.environ.get("POORT", "8099"))
+ALLEEN_IP = os.environ.get("ALLEEN_IP", "")  # in Home Assistant: alleen via de HA-login
+VERVERS = 1800
+APPS = ("overseerr", "tautulli")
+TITEL_BEWAARTIJD = 30 * 86400
+
+slot = threading.Lock()
+wekker = threading.Event()
+staat = {"items": [], "bijgewerkt": None, "fout": None, "bezig": False}
+
+
+class Fout(Exception):
+    pass
+
+
+# ---------- opslag ----------
+def lees(naam, standaard):
+    try:
+        with open(os.path.join(CONFIG_MAP, naam), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return standaard
+
+
+def bewaar(naam, data):
+    os.makedirs(CONFIG_MAP, exist_ok=True)
+    pad = os.path.join(CONFIG_MAP, naam)
+    fd = os.open(pad + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(pad + ".tmp", pad)
+
+
+# ---------- ophalen ----------
+class GeenRedirect(urllib.request.HTTPRedirectHandler):
+    """Volg geen doorverwijzing, zodat een sleutel nooit bij een ander adres belandt."""
+    def redirect_request(self, *a, **k):
+        return None
+
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), GeenRedirect)
+
+
+def haal(app, url, headers=None):
+    # Foutmeldingen bevatten bewust nooit de url: bij Tautulli staat daar de sleutel in.
+    try:
+        with opener.open(urllib.request.Request(url, headers=headers or {}), timeout=60) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403) or (app == "Tautulli" and e.code == 400):
+            raise Fout(f"{app} weigert de API-sleutel. Controleer hem bij Instellingen.")
+        if 300 <= e.code < 400:
+            raise Fout(f"{app} stuurt door naar een ander adres. Gebruik het directe adres (IP en poort).")
+        raise Fout(f"{app} gaf foutcode {e.code}.")
+    except ValueError:
+        raise Fout(f"{app} gaf een onverwacht antwoord. Klopt het adres?")
+    except OSError:
+        raise Fout(f"{app} is niet bereikbaar. Controleer het adres en of de app draait.")
+
+
+def overseerr(cfg, pad):
+    c = cfg["overseerr"]
+    return haal("Overseerr", f"{c['url']}/api/v1{pad}", {"X-Api-Key": c["sleutel"]})
+
+
+def tautulli(cfg, cmd, **par):
+    c = cfg["tautulli"]
+    q = urllib.parse.urlencode({"apikey": c["sleutel"], "cmd": cmd, **par})
+    r = haal("Tautulli", f"{c['url']}/api/v2?{q}").get("response", {})
+    if r.get("result") != "success":
+        if "apikey" in str(r.get("message")).lower():
+            raise Fout("Tautulli weigert de API-sleutel. Controleer hem bij Instellingen.")
+        raise Fout("Tautulli kon de gegevens niet geven.")
+    return r.get("data")
+
+
+def tautulli_alles(cfg, cmd, **par):
+    rijen, stap = [], 1000
+    while True:
+        d = tautulli(cfg, cmd, start=len(rijen), length=stap, **par) or {}
+        deel = d.get("data") or []
+        rijen += deel
+        if not deel or len(rijen) >= int(d.get("recordsFiltered") or 0):
+            return rijen
+
+
+def alle_aanvragen(cfg):
+    uit = []
+    while True:
+        d = overseerr(cfg, f"/request?take=100&skip={len(uit)}&filter=all&sort=added")
+        uit += d["results"]
+        if not d["results"] or len(uit) >= d["pageInfo"]["results"]:
+            return uit
+
+
+# ---------- samenvoegen ----------
+def norm(t):
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "", t.replace("&", "and")) or str(t or "").strip().lower()
+
+
+def getal(x):
+    try:
+        return int(float(x))
+    except (TypeError, ValueError):
+        return 0
+
+
+def tijd(iso):
+    try:
+        return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
+    except (AttributeError, ValueError):
+        return 0
+
+
+def titels_ophalen(cfg, sleutels):
+    """Overseerr geeft bij een aanvraag alleen een nummer; de titel vragen we los op."""
+    cache = lees("titels.json", {})
+    nu = time.time()
+    mis = [s for s in sleutels if nu - cache.get(s, {}).get("op", 0) > TITEL_BEWAARTIJD]
+
+    def een(s):
+        soort, nr = s.split(":")
+        try:
+            d = overseerr(cfg, f"/{soort}/{nr}")
+        except Fout:
+            return s, None
+        return s, {"titel": d.get("title") or d.get("name") or "",
+                   "origineel": d.get("originalTitle") or d.get("originalName") or "",
+                   "jaar": getal((d.get("releaseDate") or d.get("firstAirDate") or "")[:4]),
+                   "poster": d.get("posterPath") or "", "op": nu}
+    with ThreadPoolExecutor(6) as p:
+        for s, d in p.map(een, mis):
+            if d:
+                cache[s] = d
+    if mis:
+        bewaar("titels.json", cache)
+    return cache
+
+
+def voeg_samen(bibliotheek, aanvragen, titels, historie):
+    items, op_sleutel, op_titel = [], {}, {}
+
+    def nieuw(soort, titel, jaar, **extra):
+        it = {"soort": soort, "titel": titel, "jaar": jaar, "poster": "", "op_plex": False,
+              "toegevoegd": 0, "grootte": 0, "status": "", "aanvragers": [], "_plays": [], **extra}
+        items.append(it)
+        op_titel.setdefault((soort, norm(titel)), []).append(it)
+        return it
+
+    def zoek_titel(soort, namen, jaar):
+        for n in namen:
+            kand = op_titel.get((soort, norm(n)), []) if n else []
+            for marge in (0, 1):
+                for it in kand:
+                    if jaar and it["jaar"] and abs(it["jaar"] - jaar) <= marge:
+                        return it
+            if len(kand) == 1 and not (jaar and kand[0]["jaar"]):
+                return kand[0]
+        return None
+
+    for r in bibliotheek:
+        soort = "film" if r["media_type"] == "movie" else "serie"
+        it = nieuw(soort, r["title"], getal(r.get("year")), op_plex=True,
+                   toegevoegd=getal(r.get("added_at")), grootte=getal(r.get("file_size")))
+        op_sleutel[(soort, str(r["rating_key"]))] = it
+
+    op_tmdb = {}
+    for a in sorted(aanvragen, key=lambda a: a["id"]):
+        if a.get("status") == 3:  # afgewezen
+            continue
+        m = a.get("media") or {}
+        soort = "film" if a.get("type") == "movie" else "serie"
+        s = f"{'movie' if soort == 'film' else 'tv'}:{m.get('tmdbId')}"
+        t = titels.get(s) or {}
+        it = op_tmdb.get(s)
+        for veld in ("ratingKey", "ratingKey4k"):
+            it = it or op_sleutel.get((soort, str(m.get(veld))))
+        it = it or zoek_titel(soort, (t.get("titel"), t.get("origineel")), t.get("jaar"))
+        it = it or nieuw(soort, t.get("titel") or f"Onbekende titel ({m.get('tmdbId')})", t.get("jaar") or 0)
+        op_tmdb[s] = it
+        it["poster"] = it["poster"] or t.get("poster", "")
+        if t.get("origineel"):
+            op_titel.setdefault((soort, norm(t["origineel"])), [])
+            if it not in op_titel[(soort, norm(t["origineel"]))]:
+                op_titel[(soort, norm(t["origineel"]))].append(it)
+        ms = m.get("status4k") if a.get("is4k") else m.get("status")
+        if not it["op_plex"]:
+            it["status"] = ("wacht" if a.get("status") == 1 else
+                            "bezig" if ms in (1, 2, 3) else "weg")
+        u = a.get("requestedBy") or {}
+        it["aanvragers"].append({
+            "naam": u.get("displayName") or u.get("plexUsername") or "Onbekend",
+            "op": tijd(a.get("createdAt")),
+            "seizoenen": sorted(x["seasonNumber"] for x in a.get("seasons") or []),
+            "_id": u.get("plexId"),
+            "_namen": {str(n).lower() for n in (u.get("displayName"), u.get("plexUsername")) if n}})
+
+    for h in historie:
+        soort = {"movie": "film", "episode": "serie"}.get(h.get("media_type"))
+        if not soort:
+            continue
+        titel = h.get("title") if soort == "film" else h.get("grandparent_title")
+        rk = h.get("rating_key") if soort == "film" else h.get("grandparent_rating_key")
+        jaar = getal(h.get("year")) if soort == "film" else 0
+        it = op_sleutel.get((soort, str(rk)))
+        if not it:  # Plex gaf de titel een nieuw nummer, of hij is verwijderd
+            kand = op_titel.get((soort, norm(titel)), [])
+            it = zoek_titel(soort, (titel,), jaar) if soort == "film" else (kand[0] if len(kand) == 1 else None)
+        if not it:
+            it = nieuw(soort, titel or "Onbekende titel", jaar, status="weg")
+            op_sleutel[(soort, str(rk))] = it
+        it["_plays"].append(h)
+
+    for nr, it in enumerate(items):
+        it["id"] = nr
+        kijkers = {}
+        for h in it.pop("_plays"):
+            naam = h.get("friendly_name") or h.get("user") or "Onbekend"
+            k = kijkers.setdefault(str(h.get("user_id") or naam), {
+                "naam": naam, "op": 0, "procent": 0, "af": False, "nu": False, "aflevering": "",
+                "_af": set(), "_id": h.get("user_id"), "_namen": {naam.lower(), str(h.get("user")).lower()}})
+            af = getal(h.get("watched_status")) == 1
+            pct = min(getal(h.get("percent_complete")), 100)
+            nu = h.get("state") in ("playing", "paused", "buffering")
+            op = getal(h.get("stopped")) or getal(h.get("date"))
+            code = f"S{getal(h.get('parent_media_index'))} A{getal(h.get('media_index'))}" if it["soort"] == "serie" else ""
+            if af and code:
+                k["_af"].add(code)
+            if it["soort"] == "film":
+                k["af"] = k["af"] or af
+                k["procent"] = max(k["procent"], pct)
+            if op >= k["op"]:
+                k["op"], k["aflevering"] = op, code
+                if code:
+                    k["af"], k["procent"] = af, pct
+            k["nu"] = k["nu"] or nu
+        lijst = sorted(kijkers.values(), key=lambda k: (k["nu"], k["op"]), reverse=True)
+        for a in it["aanvragers"]:
+            a["gekeken"] = any((a["_id"] and str(a["_id"]) == str(k["_id"])) or a["_namen"] & k["_namen"] for k in lijst)
+        for x in it["aanvragers"] + lijst:
+            x.pop("_id"), x.pop("_namen")
+        for k in lijst:
+            k["afleveringen"] = len(k.pop("_af"))
+        it["kijkers"] = lijst
+    return items
+
+
+def compleet(cfg):
+    return all(cfg.get(a, {}).get("url") and cfg.get(a, {}).get("sleutel") for a in APPS)
+
+
+def ververs():
+    cfg = lees("instellingen.json", {})
+    if not compleet(cfg):
+        return
+    staat["bezig"] = True
+    try:
+        bieb = []
+        for lib in tautulli(cfg, "get_libraries") or []:
+            if lib.get("section_type") in ("movie", "show"):
+                # Zonder verversen geeft Tautulli een oude, bewaarde lijst terug.
+                tautulli(cfg, "get_library_media_info", section_id=lib["section_id"], length=1, refresh="true")
+                deel = tautulli_alles(cfg, "get_library_media_info", section_id=lib["section_id"])
+                if not deel and getal(lib.get("count")):
+                    raise Fout("Tautulli kreeg geen titels van Plex. Draait Plex?")
+                bieb += deel
+        historie = tautulli_alles(cfg, "get_history", grouping=0, include_activity=1,
+                                  order_column="date", order_dir="desc")
+        aanvragen = alle_aanvragen(cfg)
+        nodig = {f"{'movie' if a.get('type') == 'movie' else 'tv'}:{a['media']['tmdbId']}"
+                 for a in aanvragen if a.get("media")}
+        items = voeg_samen(bieb, aanvragen, titels_ophalen(cfg, nodig), historie)
+        with slot:
+            staat.update(items=items, bijgewerkt=int(time.time()), fout=None)
+    except Fout as e:
+        staat["fout"] = str(e)
+    except Exception as e:  # de lus moet blijven draaien
+        print("Onverwachte fout:", type(e).__name__, e, flush=True)
+        staat["fout"] = "Er ging iets mis bij het verwerken. Kijk in het logboek van de container."
+    finally:
+        staat["bezig"] = False
+
+
+def lus():
+    while True:
+        wekker.clear()
+        ververs()
+        wekker.wait(VERVERS)
+
+
+# ---------- webserver ----------
+def stel_in(nieuw):
+    cfg = lees("instellingen.json", {})
+    uit = {}
+    for a in APPS:
+        n, oud = nieuw.get(a) or {}, cfg.get(a, {})
+        url = str(n.get("url") or "").strip().rstrip("/")
+        sleutel = str(n.get("sleutel") or "").strip()
+        d = urllib.parse.urlsplit(url)
+        if d.scheme not in ("http", "https") or not d.hostname or d.query or d.username:
+            raise Fout(f"Het adres van {a.capitalize()} klopt niet. Voorbeeld: http://192.168.1.x:5055")
+        if not sleutel:
+            if not oud.get("sleutel") or oud.get("url") != url:
+                raise Fout(f"Vul de API-sleutel van {a.capitalize()} in.")
+            sleutel = oud["sleutel"]
+        uit[a] = {"url": url, "sleutel": sleutel}
+    overseerr(uit, "/request?take=1")
+    tautulli(uit, "get_libraries")
+    bewaar("instellingen.json", uit)
+
+
+class Web(BaseHTTPRequestHandler):
+    def stuur(self, code, inhoud, soort="application/json"):
+        data = inhoud if isinstance(inhoud, bytes) else json.dumps(inhoud, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", soort + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if ALLEEN_IP and self.client_address[0] != ALLEEN_IP:
+            self.send_error(403)
+            return False
+        return True
+
+    def do_GET(self):
+        pad = self.path.split("?")[0]
+        if pad == "/":
+            with open(os.path.join(HIER, "index.html"), "rb") as f:
+                self.stuur(200, f.read(), "text/html")
+        elif pad == "/api/data":
+            cfg = lees("instellingen.json", {})
+            with slot:
+                self.stuur(200, {**staat, "ingesteld": compleet(cfg)})
+        elif pad == "/api/instellingen":  # geeft nooit een sleutel terug
+            cfg = lees("instellingen.json", {})
+            self.stuur(200, {a: {"url": cfg.get(a, {}).get("url", ""),
+                                 "heeft_sleutel": bool(cfg.get(a, {}).get("sleutel"))} for a in APPS})
+        else:
+            self.stuur(404, {"fout": "Niet gevonden"})
+
+    def do_POST(self):
+        # De eigen header voorkomt dat een andere website dit vanuit je browser aanroept.
+        if self.headers.get("X-Wiekeek") != "1":
+            return self.stuur(403, {"fout": "Geweigerd"})
+        n = getal(self.headers.get("Content-Length"))
+        if not 0 <= n <= 10000:
+            return self.stuur(413, {"fout": "Te groot"})
+        body = self.rfile.read(n)
+        try:
+            if self.path == "/api/instellingen":
+                stel_in(json.loads(body))
+            elif self.path != "/api/ververs":
+                return self.stuur(404, {"fout": "Niet gevonden"})
+            staat["bezig"] = True
+            wekker.set()
+            self.stuur(200, {"ok": True})
+        except Fout as e:
+            self.stuur(400, {"fout": str(e)})
+        except (ValueError, AttributeError):
+            self.stuur(400, {"fout": "Ongeldige invoer"})
+        except OSError:
+            self.stuur(500, {"fout": "Opslaan lukt niet: geen schrijfrechten op de map config."})
+
+    def log_message(self, *a):
+        pass
+
+
+if __name__ == "__main__":
+    threading.Thread(target=lus, daemon=True).start()
+    print(f"Wie keek wat draait op poort {POORT}", flush=True)
+    ThreadingHTTPServer(("", POORT), Web).serve_forever()
