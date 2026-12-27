@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSIE = "1.7.0"  # gelijk houden met config.yaml
+VERSIE = "1.7.1"  # gelijk houden met config.yaml
 HIER = os.path.dirname(os.path.abspath(__file__))
 CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
 POORT = int(os.environ.get("POORT", "8099"))
@@ -455,7 +455,9 @@ def rond_af(items, personen):
             samen[sleutel] = voeg_kijkers_samen(samen[sleutel], k) if sleutel in samen else k
         lijst = sorted(samen.values(), key=lambda k: (k["nu"], k["op"]), reverse=True)
         for a in it["aanvragers"]:
-            a["gekeken"] = "p" + a["_wie"] in samen
+            k = samen.get("p" + a["_wie"])
+            a["gekeken"] = k is not None
+            a["kijker"] = next((n for n, x in enumerate(lijst) if x is k), None)
             a["naam"] = namen.get(a["_wie"]) or a["naam"]
         for x in it["aanvragers"] + lijst:
             for veld in ("_id", "_namen", "_wie", "_tautulli"):
