@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Wie keek wat: toont wie een titel aanvroeg (Overseerr) en wie hem keek (Tautulli).
 
-Leest alleen gegevens; verandert of verwijdert niets in Overseerr, Tautulli of Plex.
+Met Radarr en Sonarr erbij kan de gebruiker bestanden wissen. Verzoeken in Overseerr en de
+titels zelf blijven altijd staan; de app wist nooit iets zonder bevestiging.
 """
 import json, os, re, threading, time, unicodedata
 import urllib.error, urllib.parse, urllib.request
@@ -15,11 +16,14 @@ POORT = int(os.environ.get("POORT", "8099"))
 ALLEEN_IP = os.environ.get("ALLEEN_IP", "")  # in Home Assistant: alleen via de HA-login
 VERVERS = 1800
 APPS = ("overseerr", "tautulli")
+BEHEER = ("radarr", "sonarr")  # niet verplicht
 TITEL_BEWAARTIJD = 30 * 86400
 
 slot = threading.Lock()
 wekker = threading.Event()
-staat = {"items": [], "bijgewerkt": None, "fout": None, "bezig": False}
+wisslot = threading.Lock()
+gezien = {}  # Sonarr-id -> afleveringen (seizoen, nummer) die iemand heeft uitgekeken
+staat = {"items": [], "bijgewerkt": None, "fout": None, "let_op": None, "bezig": False}
 
 
 class Fout(Exception):
@@ -54,11 +58,13 @@ class GeenRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), GeenRedirect)
 
 
-def haal(app, url, headers=None):
+def haal(app, url, headers=None, methode="GET", body=None):
     # Foutmeldingen bevatten bewust nooit de url: bij Tautulli staat daar de sleutel in.
     try:
-        with opener.open(urllib.request.Request(url, headers=headers or {}), timeout=60) as r:
-            return json.load(r)
+        data = None if body is None else json.dumps(body).encode()
+        kop = {**(headers or {}), **({"Content-Type": "application/json"} if data else {})}
+        with opener.open(urllib.request.Request(url, data, kop, method=methode), timeout=60) as r:
+            return json.load(r) if methode == "GET" else None
     except urllib.error.HTTPError as e:
         if e.code in (401, 403) or (app == "Tautulli" and e.code == 400):
             raise Fout(f"{app} weigert de API-sleutel. Controleer hem bij Instellingen.")
@@ -74,6 +80,11 @@ def haal(app, url, headers=None):
 def overseerr(cfg, pad):
     c = cfg["overseerr"]
     return haal("Overseerr", f"{c['url']}/api/v1{pad}", {"X-Api-Key": c["sleutel"]})
+
+
+def arr(cfg, naam, pad, methode="GET", body=None):
+    c = cfg[naam]
+    return haal(naam.capitalize(), f"{c['url']}/api/v3{pad}", {"X-Api-Key": c["sleutel"]}, methode, body)
 
 
 def tautulli(cfg, cmd, **par):
@@ -156,7 +167,7 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
 
     def nieuw(soort, titel, jaar, **extra):
         it = {"soort": soort, "titel": titel, "jaar": jaar, "poster": "", "op_plex": False,
-              "toegevoegd": 0, "grootte": 0, "status": "", "aanvragers": [], "_plays": [], **extra}
+              "toegevoegd": 0, "grootte": 0, "status": "", "beheer": None, "_ids": set(), "aanvragers": [], "_plays": [], **extra}
         items.append(it)
         op_titel.setdefault((soort, norm(titel)), []).append(it)
         return it
@@ -192,6 +203,7 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
         it = it or zoek_titel(soort, (t.get("titel"), t.get("origineel")), t.get("jaar"))
         it = it or nieuw(soort, t.get("titel") or f"Onbekende titel ({m.get('tmdbId')})", t.get("jaar") or 0)
         op_tmdb[s] = it
+        it["_ids"].add(m.get("tmdbId") if soort == "film" else m.get("tvdbId"))
         it["poster"] = it["poster"] or t.get("poster", "")
         if t.get("origineel"):
             op_titel.setdefault((soort, norm(t["origineel"])), [])
@@ -237,9 +249,10 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
             pct = min(getal(h.get("percent_complete")), 100)
             nu = h.get("state") in ("playing", "paused", "buffering")
             op = getal(h.get("stopped")) or getal(h.get("date"))
-            code = f"S{getal(h.get('parent_media_index'))} A{getal(h.get('media_index'))}" if it["soort"] == "serie" else ""
+            nummer = (getal(h.get("parent_media_index")), getal(h.get("media_index")))
+            code = "S%d A%d" % nummer if it["soort"] == "serie" else ""
             if af and code:
-                k["_af"].add(code)
+                k["_af"].add(nummer)
             if it["soort"] == "film":
                 k["af"] = k["af"] or af
                 k["procent"] = max(k["procent"], pct)
@@ -254,13 +267,127 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
         for x in it["aanvragers"] + lijst:
             x.pop("_id"), x.pop("_namen")
         for k in lijst:
-            k["afleveringen"] = len(k.pop("_af"))
+            k["afleveringen"] = len(k["_af"])
         it["kijkers"] = lijst
     return items
 
 
+def zoek_beheer(it, lijst, id_veld):
+    """Alleen een zekere match telt, want hier hangt verwijderen aan vast."""
+    ids = {i for i in it["_ids"] if i}
+    if len(ids) > 1:
+        return None
+    if ids:
+        kand = [x for x in lijst if x.get(id_veld) in ids]
+    else:
+        kand = [x for x in lijst if it["jaar"] and x.get("year") == it["jaar"]
+                and norm(it["titel"]) in (norm(x.get("title")), norm(x.get("originalTitle")))]
+    return kand[0] if len(kand) == 1 else None
+
+
+def bestand_afleveringen(afleveringen):
+    per = {}
+    for e in afleveringen:
+        if e.get("hasFile") and e.get("episodeFileId"):
+            per.setdefault(e["episodeFileId"], []).append(e)
+    return per
+
+
+def nummer_van(e):
+    return e["seasonNumber"], e["episodeNumber"]
+
+
+def kies(per_bestand, wat, bekeken):
+    """Bestanden om te wissen. Bij 'gezien' moet elke aflevering in het bestand bekeken zijn."""
+    return {f: es for f, es in per_bestand.items()
+            if wat == "alles" or all(nummer_van(e) in bekeken for e in es)}
+
+
+def koppel_beheer(cfg, items):
+    films = arr(cfg, "radarr", "/movie") if ingevuld(cfg, "radarr") else []
+    series = arr(cfg, "sonarr", "/series") if ingevuld(cfg, "sonarr") else []
+    paren = []
+    for it in items:
+        if it["soort"] == "film":
+            m = zoek_beheer(it, films, "tmdbId")
+            if m:
+                it["beheer"] = {"id": m["id"], "titel": m["title"], "pad": m.get("path", ""),
+                                "bestanden": int(bool(m.get("hasFile"))), "grootte": getal(m.get("sizeOnDisk"))}
+        else:
+            s = zoek_beheer(it, series, "tvdbId")
+            if s:
+                paren.append((it, s))
+    met = {s["id"] for _, s in paren}
+    with ThreadPoolExecutor(6) as p:
+        afl = dict(zip(met, p.map(lambda i: arr(cfg, "sonarr", f"/episode?seriesId={i}"), met)))
+    nieuw_gezien, nu = {}, time.time()
+    for it, s in paren:
+        for k in it["kijkers"]:
+            nieuw_gezien.setdefault(s["id"], set()).update(k["_af"])
+    for it, s in paren:
+        es = afl[s["id"]]
+        per = bestand_afleveringen(es)
+        schijf = {nummer_van(e) for x in per.values() for e in x if e["seasonNumber"] > 0}
+        for k in it["kijkers"]:
+            k["gezien"] = len(schijf & k["_af"])
+        seizoenen = [x for x in s.get("seasons") or [] if x["seasonNumber"] > 0]
+        laatste = max(seizoenen, key=lambda x: x["seasonNumber"], default={})
+        it["beheer"] = {
+            "id": s["id"], "titel": s["title"], "pad": s.get("path", ""),
+            "bestanden": sum(map(len, per.values())), "op_schijf": len(schijf),
+            "bekeken": sum(map(len, kies(per, "gezien", nieuw_gezien.get(s["id"], set())).values())),
+            "grootte": getal((s.get("statistics") or {}).get("sizeOnDisk")),
+            "mist": sum(1 for e in es if e["seasonNumber"] > 0 and e.get("monitored") and not e.get("hasFile")
+                        and 0 < tijd(e.get("airDateUtc")) < nu),
+            "volgt": bool(s.get("monitored") and laatste.get("monitored")),
+            "nieuwe_seizoenen": bool(s.get("monitored") and s.get("monitorNewItems", "all") == "all"),
+            "afgelopen": s.get("status") == "ended", "volgende": tijd(s.get("nextAiring"))}
+    return nieuw_gezien
+
+
+def verwijder(vraag, wie):
+    """Wist bestanden. Eerst niet meer volgen, anders worden ze meteen opnieuw gedownload."""
+    cfg = lees("instellingen.json", {})
+    soort, nr, wat = vraag.get("soort"), vraag.get("id"), vraag.get("wat")
+    if soort not in ("film", "serie") or type(nr) is not int or wat not in ("alles", "gezien"):
+        raise Fout("Ongeldige invoer")
+    app = "radarr" if soort == "film" else "sonarr"
+    if not ingevuld(cfg, app):
+        raise Fout(f"{app.capitalize()} is niet gekoppeld.")
+    veranderd = Fout("De bestanden zijn intussen veranderd. Er is niets gewist. Ververs en probeer het opnieuw.")
+    with wisslot:
+        if soort == "film":
+            m = arr(cfg, "radarr", f"/movie/{nr}")
+            if not m.get("hasFile") or not m.get("movieFileId") or m.get("title") != vraag.get("titel"):
+                raise veranderd
+            stap1 = ("/movie/editor", "PUT", {"movieIds": [nr], "monitored": False})
+            stap2 = (f"/moviefile/{m['movieFileId']}", "DELETE", None)
+            aantal = 1
+        else:
+            s = arr(cfg, "sonarr", f"/series/{nr}")
+            with slot:
+                bekeken = set(gezien.get(nr, ()))
+            doel = kies(bestand_afleveringen(arr(cfg, "sonarr", f"/episode?seriesId={nr}")), wat, bekeken)
+            aantal = sum(map(len, doel.values()))
+            if not doel or aantal != vraag.get("aantal") or s.get("title") != vraag.get("titel"):
+                raise veranderd
+            stap1 = ("/episode/monitor", "PUT", {"episodeIds": [e["id"] for es in doel.values() for e in es],
+                                                 "monitored": False})
+            stap2 = ("/episodefile/bulk", "DELETE", {"episodeFileIds": list(doel)})
+        arr(cfg, app, *stap1)
+        try:
+            arr(cfg, app, *stap2)
+        except Fout as e:
+            raise Fout(f"Het wissen is niet (helemaal) gelukt; controleer {app.capitalize()}. {e}")
+    print(f"Gewist door {wie or 'onbekend'}: {vraag['titel']} ({soort}, {wat}, {aantal})", flush=True)
+
+
+def ingevuld(cfg, a):
+    return bool(cfg.get(a, {}).get("url") and cfg.get(a, {}).get("sleutel"))
+
+
 def compleet(cfg):
-    return all(cfg.get(a, {}).get("url") and cfg.get(a, {}).get("sleutel") for a in APPS)
+    return all(ingevuld(cfg, a) for a in APPS)
 
 
 def ververs():
@@ -284,8 +411,21 @@ def ververs():
         nodig = {f"{'movie' if a.get('type') == 'movie' else 'tv'}:{a['media']['tmdbId']}"
                  for a in aanvragen if a.get("media")}
         items = voeg_samen(bieb, aanvragen, titels_ophalen(cfg, nodig), historie)
+        let_op, nieuw_gezien = None, {}
+        try:
+            nieuw_gezien = koppel_beheer(cfg, items)
+        except Fout as e:  # de lijst zelf blijft bruikbaar
+            let_op = f"{e} Verwijderen kan nu niet."
+            for it in items:
+                it["beheer"] = None
+        for it in items:
+            it.pop("_ids")
+            for k in it["kijkers"]:
+                k.pop("_af")
         with slot:
-            staat.update(items=items, bijgewerkt=int(time.time()), fout=None)
+            gezien.clear()
+            gezien.update(nieuw_gezien)
+            staat.update(items=items, bijgewerkt=int(time.time()), fout=None, let_op=let_op)
     except Fout as e:
         staat["fout"] = str(e)
     except Exception as e:  # de lus moet blijven draaien
@@ -303,13 +443,22 @@ def lus():
 
 
 # ---------- webserver ----------
-def stel_in(nieuw):
+def mag(cfg, wie):
+    """Wie de app koppelt, is de eigenaar. HA geeft de ingelogde gebruiker zelf door."""
+    if cfg.get("eigenaar") and cfg["eigenaar"] != wie:
+        raise Fout("Alleen degene die de app heeft gekoppeld, mag dit doen.")
+
+
+def stel_in(nieuw, wie):
     cfg = lees("instellingen.json", {})
-    uit = {}
-    for a in APPS:
+    mag(cfg, wie)
+    uit = {"eigenaar": cfg.get("eigenaar") or wie}
+    for a in APPS + BEHEER:
         n, oud = nieuw.get(a) or {}, cfg.get(a, {})
         url = str(n.get("url") or "").strip().rstrip("/")
         sleutel = str(n.get("sleutel") or "").strip()
+        if a in BEHEER and not url:
+            continue
         d = urllib.parse.urlsplit(url)
         if d.scheme not in ("http", "https") or not d.hostname or d.query or d.username:
             raise Fout(f"Het adres van {a.capitalize()} klopt niet. Voorbeeld: http://192.168.1.x:5055")
@@ -320,6 +469,9 @@ def stel_in(nieuw):
         uit[a] = {"url": url, "sleutel": sleutel}
     overseerr(uit, "/request?take=1")
     tautulli(uit, "get_libraries")
+    for a in BEHEER:
+        if a in uit and (arr(uit, a, "/system/status") or {}).get("appName") != a.capitalize():
+            raise Fout(f"Op het adres van {a.capitalize()} draait een andere app.")
     bewaar("instellingen.json", uit)
 
 
@@ -355,7 +507,7 @@ class Web(BaseHTTPRequestHandler):
         elif pad == "/api/instellingen":  # geeft nooit een sleutel terug
             cfg = lees("instellingen.json", {})
             self.stuur(200, {a: {"url": cfg.get(a, {}).get("url", ""),
-                                 "heeft_sleutel": bool(cfg.get(a, {}).get("sleutel"))} for a in APPS})
+                                 "heeft_sleutel": bool(cfg.get(a, {}).get("sleutel"))} for a in APPS + BEHEER})
         else:
             self.stuur(404, {"fout": "Niet gevonden"})
 
@@ -367,9 +519,13 @@ class Web(BaseHTTPRequestHandler):
         if not 0 <= n <= 10000:
             return self.stuur(413, {"fout": "Te groot"})
         body = self.rfile.read(n)
+        wie = self.headers.get("X-Remote-User-Id") or ""
         try:
             if self.path == "/api/instellingen":
-                stel_in(json.loads(body))
+                stel_in(json.loads(body), wie)
+            elif self.path == "/api/verwijderen":
+                mag(lees("instellingen.json", {}), wie)
+                verwijder(json.loads(body), self.headers.get("X-Remote-User-Name"))
             elif self.path != "/api/ververs":
                 return self.stuur(404, {"fout": "Niet gevonden"})
             staat["bezig"] = True

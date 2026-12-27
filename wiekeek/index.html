@@ -24,7 +24,9 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:6px 0 0;font-
 table{width:100%;border-collapse:collapse}td{padding:5px 8px 5px 0;vertical-align:top}td:last-child{text-align:right;padding-right:0}
 form{background:var(--vlak);border:1px solid var(--lijn);border-radius:10px;padding:16px}form h2{font-size:18px;margin:0 0 4px}
 label{display:block;margin-top:12px;font-weight:600;font-size:15px}label input{width:100%;margin-top:4px;font-weight:400}form p{color:var(--zacht);font-size:14px;margin:4px 0}
-.knoppen{display:flex;gap:8px;margin-top:16px}#meer{width:100%}.rij{display:flex;align-items:center;gap:8px;margin-bottom:8px}.rij p{flex:1;margin:0}
+.knoppen{flex-wrap:wrap;display:flex;gap:8px;margin-top:16px}.wis{color:var(--fout);border-color:var(--fout)}.wisja{background:var(--fout);border-color:var(--fout);color:var(--bg);font-weight:600}
+dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);border-radius:12px;padding:18px;width:min(440px,calc(100vw - 32px))}dialog::backdrop{background:#000a}dialog h2{font-size:18px;margin:0 0 8px}dialog p{margin:8px 0;overflow-wrap:anywhere}
+#meer{width:100%}.rij{display:flex;align-items:center;gap:8px;margin-bottom:8px}.rij p{flex:1;margin:0}
 </style></head><body><main>
 <header><h1>Wie keek wat</h1><button id="open">Instellingen</button></header>
 <form id="form" hidden autocomplete="off">
@@ -33,6 +35,11 @@ label{display:block;margin-top:12px;font-weight:600;font-size:15px}label input{w
 <label>API-sleutel van Overseerr<input name="os" type="password" autocomplete="new-password"></label><p>In Overseerr: Instellingen → Algemeen.</p>
 <label>Adres van Tautulli<input name="tu" type="url" required></label>
 <label>API-sleutel van Tautulli<input name="ts" type="password" autocomplete="new-password"></label><p>In Tautulli: Settings → Web Interface, onderaan.</p>
+<p style="margin-top:16px">Radarr en Sonarr zijn alleen nodig om te zien of een serie helemaal gezien is en om te kunnen verwijderen. Hun sleutel staat bij Settings → General.</p>
+<label>Adres van Radarr<input name="ru" type="url"></label>
+<label>API-sleutel van Radarr<input name="rs" type="password" autocomplete="new-password"></label>
+<label>Adres van Sonarr<input name="su" type="url"></label>
+<label>API-sleutel van Sonarr<input name="ss" type="password" autocomplete="new-password"></label>
 <p id="formfout" class="fout" role="alert"></p>
 <div class="knoppen"><button class="hoofd" id="opslaan">Testen en opslaan</button><button type="button" id="sluit">Sluiten</button></div></form>
 <section id="lijstdeel" hidden>
@@ -40,12 +47,14 @@ label{display:block;margin-top:12px;font-weight:600;font-size:15px}label input{w
 <div class="filters">
 <select id="soort" aria-label="Soort"><option value="">Films en series</option><option value="film">Films</option><option value="serie">Series</option></select>
 <select id="wie" aria-label="Aangevraagd door"></select>
-<select id="kijk" aria-label="Gekeken"><option value="">Wel/niet gekeken</option><option value="nooit">Door niemand gekeken</option><option value="aanvrager">Aanvrager keek nog niet</option><option value="ander">Alleen anderen keken</option></select>
+<select id="kijk" aria-label="Gekeken"><option value="">Wel/niet gekeken</option><option value="klaar">Helemaal gezien</option><option value="nooit">Door niemand gekeken</option><option value="aanvrager">Aanvrager keek nog niet</option><option value="ander">Alleen anderen keken</option></select>
 <select id="plek" aria-label="Aanwezig"><option value="plex">Nu op Plex</option><option value="">Ook verwijderd</option></select>
 <select id="volg" aria-label="Volgorde" style="grid-column:1/-1"><option value="gekeken">Laatst gekeken eerst</option><option value="nieuw">Nieuwste eerst</option><option value="oud">Langst niet gekeken eerst</option><option value="titel">Titel A–Z</option></select>
 </div><div class="rij"><p class="info" id="info" role="status"></p><button id="ververs">Verversen</button></div><div id="lijst"></div><button id="meer" hidden>Meer tonen</button></section>
 <p id="melding" class="info" role="status"></p>
-</main><script>
+</main>
+<dialog id="vraag" aria-labelledby="vraagtitel"><h2 id="vraagtitel"></h2><div id="vraagtekst"></div><p id="vraagfout" class="fout" role="alert"></p>
+<div class="knoppen"><button id="wisnee">Annuleren</button><button id="wisja" class="wisja">Definitief verwijderen</button></div></dialog><script>
 const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 let data={items:[]},max=60,timer;
 const dag=t=>{if(!t)return'';const d=new Date(t*1000),n=new Date(),v=Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-new Date(d.getFullYear(),d.getMonth(),d.getDate()))/864e5);
@@ -54,19 +63,31 @@ const hoever=(k,s)=>k.nu?'kijkt nu':[k.aflevering,k.af?(s=='film'?'uitgekeken':'
 const gb=b=>b?(b/1e9).toLocaleString('nl-NL',{maximumFractionDigits:1})+' GB':'';
 const namen=i=>[...new Set(i.aanvragers.map(a=>a.naam))];
 const statussen={wacht:'Wacht op goedkeuring',bezig:'Nog niet binnen',weg:'Niet meer op Plex'};
+const afl=n=>n+(n==1?' aflevering':' afleveringen');
+// Klaar: film uitgekeken, of alle afleveringen die nu op de schijf staan gezien.
+const klaar=(k,i)=>i.soort=='film'?k.af:!!i.beheer?.op_schijf&&k.gezien==i.beheer.op_schijf;
+const stand=(k,i)=>i.soort=='film'||!i.beheer?'':!i.beheer.op_schijf?'':klaar(k,i)?'alles gezien tot nu toe':`${k.gezien} van ${i.beheer.op_schijf} gezien`;
+function pil(i){const b=i.beheer,t=[];if(!i.op_plex)t.push(statussen[i.status]||statussen.weg);else if(b&&!b.bestanden)t.push(i.soort=='serie'&&b.volgt&&!b.afgelopen?'Wacht op nieuwe afleveringen':'Geen bestand meer');
+ if(i.soort=='serie'&&i.kijkers.some(k=>klaar(k,i)))t.push('Alles gezien tot nu toe');return t.map(x=>`<span class="pil">${x}</span>`).join(' ')}
+function beheer(i){const b=i.beheer;if(!b)return'';const r=[];
+ if(i.soort=='serie'){r.push(`${afl(b.op_schijf)} op de schijf`);if(b.mist)r.push(`${b.mist} uitgezonden maar nog niet gedownload`);
+ r.push(b.volgende?'volgende aflevering '+new Date(b.volgende*1000).toLocaleDateString('nl-NL',{day:'numeric',month:'long'}):b.afgelopen?'serie is afgelopen':'nog geen datum voor een nieuwe aflevering');if(!b.volgt&&!b.afgelopen)r.push('Sonarr volgt deze serie niet')}
+ const k=(w,t)=>`<button class="wis" data-wis="${w}" data-item="${i.id}">${t}</button>`;
+ const kn=!b.bestanden?'':i.soort=='film'?k('alles','Film verwijderen'):(b.bekeken&&b.bekeken<b.bestanden?k('gezien',`Bekeken verwijderen (${b.bekeken})`):'')+k('alles',`Alles verwijderen (${b.bestanden})`);
+ return (r.length?`<h3>Stand</h3>${r.join(' · ')}`:'')+(kn?`<div class="knoppen">${kn}</div>`:'')}
 function kaart(i){const k=i.kijkers[0],a=i.aanvragers;
  const p=/^\/[\w.-]+$/.test(i.poster)?`<img class="poster" loading="lazy" alt="" src="https://image.tmdb.org/t/p/w185${i.poster}">`:`<div class="poster" aria-hidden="true">${esc([...i.titel][0]||'?')}</div>`;
- return `<details data-id="${i.id}"><summary>${p}<div class="mid"><div class="titel">${esc(i.titel)} <small>${i.jaar||''} ${i.soort}</small></div>${i.op_plex?'':`<span class="pil">${statussen[i.status]||statussen.weg}</span>`}
+ return `<details data-id="${i.id}"><summary>${p}<div class="mid"><div class="titel">${esc(i.titel)} <small>${i.jaar||''} ${i.soort}</small></div>${pil(i)}
 <dl><dt>Aangevraagd</dt><dd>${a.length?`${esc(namen(i).join(', '))} <small>${dag(a[0].op)}</small>`:'<small>niet via Overseerr</small>'}</dd>
-<dt>Laatst gezien</dt><dd>${k?`${esc(k.naam)} <small>${dag(k.op)}${hoever(k,i.soort)?' · '+hoever(k,i.soort):''}</small>`:'<small>nog door niemand</small>'}</dd></dl></div></summary>
+<dt>Laatst gezien</dt><dd>${k?`${esc(k.naam)} <small>${dag(k.op)}${hoever(k,i.soort)?' · '+hoever(k,i.soort):''}${stand(k,i)?' · '+stand(k,i):''}</small>`:'<small>nog door niemand</small>'}</dd></dl></div></summary>
 <div class="meer">${a.length?`<h3>Aangevraagd door</h3><table>${a.map(x=>`<tr><td>${esc(x.naam)}${x.seizoenen.length?` <small>seizoen ${x.seizoenen.join(', ')}</small>`:''}</td><td><small>${dag(x.op)}${x.gekeken?'':' · keek nog niet'}</small></td></tr>`).join('')}</table>`:''}
-<h3>Gekeken door</h3>${i.kijkers.length?`<table>${i.kijkers.map(x=>`<tr><td>${esc(x.naam)}${i.soort=='serie'?` <small>${x.afleveringen} ${x.afleveringen==1?'aflevering':'afleveringen'} uitgekeken</small>`:''}</td><td><small>${dag(x.op)} · ${hoever(x,i.soort)}</small></td></tr>`).join('')}</table>`:'Nog niemand.'}
-${i.toegevoegd||i.grootte?`<h3>Op Plex</h3>${[i.toegevoegd&&'sinds '+dag(i.toegevoegd),gb(i.grootte)].filter(Boolean).join(' · ')}`:''}</div></details>`}
+<h3>Gekeken door</h3>${i.kijkers.length?`<table>${i.kijkers.map(x=>`<tr><td>${esc(x.naam)}${i.soort=='serie'?` <small>${stand(x,i)||afl(x.afleveringen)+' uitgekeken'}</small>`:''}</td><td><small>${dag(x.op)} · ${hoever(x,i.soort)}</small></td></tr>`).join('')}</table>`:'Nog niemand.'}
+${i.toegevoegd||i.grootte?`<h3>Op Plex</h3>${[i.toegevoegd&&'sinds '+dag(i.toegevoegd),gb(i.grootte)].filter(Boolean).join(' · ')}`:''}${beheer(i)}</div></details>`}
 function toon(){const z=$('zoek').value.trim().toLowerCase(),w=$('wie').value,g=$('kijk').value,laatst=i=>i.kijkers[0]?.op||0,nieuw=i=>i.toegevoegd||i.aanvragers[0]?.op||0;
  const open=new Set([...document.querySelectorAll('details[open]')].map(d=>d.dataset.id));
  let l=data.items.filter(i=>(!z||i.titel.toLowerCase().includes(z))&&(!$('soort').value||i.soort==$('soort').value)&&(!$('plek').value||i.op_plex)
  &&(!w||(w=='-'?!i.aanvragers.length:i.aanvragers.some(a=>'n:'+a.naam==w)))
- &&(!g||(g=='nooit'?!i.kijkers.length:i.aanvragers.length&&(g=='aanvrager'?i.aanvragers.some(a=>!a.gekeken):i.kijkers.length&&i.aanvragers.every(a=>!a.gekeken)))));
+ &&(!g||(g=='klaar'?i.kijkers.some(k=>klaar(k,i)):g=='nooit'?!i.kijkers.length:i.aanvragers.length&&(g=='aanvrager'?i.aanvragers.some(a=>!a.gekeken):i.kijkers.length&&i.aanvragers.every(a=>!a.gekeken)))));
  const s={gekeken:(a,b)=>(b.kijkers[0]?.nu||0)-(a.kijkers[0]?.nu||0)||laatst(b)-laatst(a)||nieuw(b)-nieuw(a),nieuw:(a,b)=>nieuw(b)-nieuw(a),oud:(a,b)=>(laatst(a)||nieuw(a))-(laatst(b)||nieuw(b)),titel:(a,b)=>a.titel.localeCompare(b.titel,'nl')};
  l.sort(s[$('volg').value]);$('lijst').innerHTML=l.slice(0,max).map(kaart).join('');
  document.querySelectorAll('details').forEach(d=>d.open=open.has(d.dataset.id));
@@ -75,17 +96,32 @@ async function laad(){clearTimeout(timer);let wacht=60000;
  try{const d=await(await fetch('api/data')).json(),anders=d.bijgewerkt!=data.bijgewerkt;data=d;
  if(!d.ingesteld)await formulier();
  $('lijstdeel').hidden=!d.bijgewerkt;$('ververs').disabled=d.bezig;$('ververs').textContent=d.bezig?'Bezig…':'Verversen';
- $('melding').className=d.fout?'fout':'info';$('melding').textContent=d.fout||(d.ingesteld&&!d.bijgewerkt?'Gegevens worden opgehaald. De eerste keer kan dit even duren.':'');
+ $('melding').className=d.fout?'fout':'info';$('melding').textContent=d.fout||d.let_op||(d.ingesteld&&!d.bijgewerkt?'Gegevens worden opgehaald. De eerste keer kan dit even duren.':'');
  if(d.bijgewerkt&&anders){const w=$('wie').value,n=[...new Set(d.items.flatMap(namen))].sort((a,b)=>a.localeCompare(b,'nl'));
  $('wie').innerHTML='<option value="">Alle aanvragers</option>'+n.map(x=>`<option value="${esc('n:'+x)}">${esc(x)}</option>`).join('')+'<option value="-">Niet via Overseerr</option>';$('wie').value=w;if($('wie').selectedIndex<0)$('wie').value='';toon()}
  if(d.bezig)wacht=1500}catch{$('melding').className='fout';$('melding').textContent='De app is niet bereikbaar.'}timer=setTimeout(laad,wacht)}
 async function formulier(){if(!$('form').hidden)return;const c=await(await fetch('api/instellingen')).json(),f=$('form');
- for(const[a,u,s,p]of[['overseerr','ou','os',5055],['tautulli','tu','ts',8181]]){f[u].value=c[a].url;f[u].placeholder=`http://192.168.1.x:${p}`;f[s].value='';f[s].placeholder=c[a].heeft_sleutel?'Opgeslagen, leeg laten om te houden':''}
+ for(const[a,u,s,p]of[['overseerr','ou','os',5055],['tautulli','tu','ts',8181],['radarr','ru','rs',7878],['sonarr','su','ss',8989]]){f[u].value=c[a].url;f[u].placeholder=`http://192.168.1.x:${p}`;f[s].value='';f[s].placeholder=c[a].heeft_sleutel?'Opgeslagen, leeg laten om te houden':''}
  $('formfout').textContent='';f.hidden=false}
 const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-Wiekeek':'1'},body:JSON.stringify(b||{})});
 $('form').onsubmit=async e=>{e.preventDefault();const f=e.target;$('opslaan').disabled=true;$('formfout').textContent='';
- try{const r=await post('api/instellingen',{overseerr:{url:f.ou.value,sleutel:f.os.value},tautulli:{url:f.tu.value,sleutel:f.ts.value}});
- if(r.ok){f.os.value=f.ts.value='';f.hidden=true;laad()}else $('formfout').textContent=(await r.json()).fout}catch{$('formfout').textContent='De app is niet bereikbaar.'}$('opslaan').disabled=false};
+ try{const r=await post('api/instellingen',{overseerr:{url:f.ou.value,sleutel:f.os.value},tautulli:{url:f.tu.value,sleutel:f.ts.value},radarr:{url:f.ru.value,sleutel:f.rs.value},sonarr:{url:f.su.value,sleutel:f.ss.value}});
+ if(r.ok){f.os.value=f.ts.value=f.rs.value=f.ss.value='';f.hidden=true;laad()}else $('formfout').textContent=(await r.json()).fout}catch{$('formfout').textContent='De app is niet bereikbaar.'}$('opslaan').disabled=false};
+let wis=null;
+$('lijst').addEventListener('click',e=>{const b=e.target.closest('[data-wis]');if(!b)return;const i=data.items.find(x=>x.id==b.dataset.item),h=i.beheer,w=b.dataset.wis,film=i.soort=='film',n=film?1:w=='alles'?h.bestanden:h.bekeken;
+ wis={soort:i.soort,id:h.id,titel:h.titel,wat:w,aantal:n};
+ $('vraagtitel').textContent=film?`${h.titel} verwijderen?`:`${afl(n)} van ${h.titel} verwijderen?`;
+ const p=[`Dit wist ${film?'de film':w=='alles'?'alle afleveringen op de schijf':'de afleveringen die iemand heeft uitgekeken'}${w=='alles'&&h.grootte?' ('+gb(h.grootte)+')':''} uit ${h.pad}.`];
+ p.push(film?'Het verzoek in Overseerr blijft staan. De film wordt niet opnieuw gedownload.':'Het verzoek in Overseerr blijft staan. De gewiste afleveringen worden niet opnieuw gedownload.');
+ const let_op=[],nu=i.kijkers.filter(k=>k.nu),bezig=i.kijkers.filter(k=>!klaar(k,i)&&!k.nu),nog=i.aanvragers.filter(a=>!a.gekeken).map(a=>a.naam);
+ if(!film&&!h.afgelopen){if(!h.volgt)let_op.push('Sonarr volgt deze serie of het laatste seizoen niet, dus nieuwe afleveringen komen niet vanzelf binnen. Zet dat aan in Sonarr.');
+ else p.push('Sonarr blijft de serie volgen, dus nieuwe afleveringen worden wel gedownload.'+(h.nieuwe_seizoenen?'':' Nieuwe seizoenen niet: dat staat uit in Sonarr.'))}
+ if(nu.length)let_op.push(nu.map(k=>k.naam).join(', ')+' kijkt nu.');
+ if(bezig.length)let_op.push('Nog niet klaar: '+bezig.map(k=>k.naam).join(', ')+'.');
+ if(nog.length)let_op.push('Vroeg dit aan maar keek nog niet: '+[...new Set(nog)].join(', ')+'.');
+ $('vraagtekst').innerHTML=p.map(x=>`<p>${esc(x)}</p>`).join('')+let_op.map(x=>`<p class="fout">${esc(x)}</p>`).join('');$('vraagfout').textContent='';$('wisja').disabled=false;$('vraag').showModal()});
+$('wisnee').onclick=()=>$('vraag').close();
+$('wisja').onclick=async()=>{$('wisja').disabled=true;$('vraagfout').textContent='';try{const r=await post('api/verwijderen',wis);if(r.ok){$('vraag').close();laad();return}$('vraagfout').textContent=(await r.json()).fout}catch{$('vraagfout').textContent='Geen antwoord gekregen. Controleer eerst of er al iets gewist is.'}};
 $('open').onclick=()=>$('form').hidden?formulier():$('form').hidden=true;$('sluit').onclick=()=>$('form').hidden=true;
 $('ververs').onclick=async()=>{await post('api/ververs');laad()};
 $('meer').onclick=()=>{max+=60;toon()};for(const i of['zoek','soort','wie','kijk','plek','volg'])$(i).addEventListener('input',()=>{max=60;toon()});
