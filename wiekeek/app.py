@@ -365,8 +365,11 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
         if not it:  # Plex gaf de titel een nieuw nummer, of hij is verwijderd
             kand = op_titel.get((soort, norm(titel)), [])
             if not kand and soort == "serie":  # 'Paradise' en 'Paradise (2025)' zijn dezelfde
-                kand = [x for x in items if x["soort"] == "serie" and x["op_plex"]
+                kand = [x for x in items if x["soort"] == "serie"
                         and norm(zonder_jaar(x["titel"])) == norm(zonder_jaar(titel))]
+                j = re.search(r"\(((?:19|20)\d\d)\)$", str(titel or ""))
+                if j:
+                    kand = [x for x in kand if not x["jaar"] or abs(x["jaar"] - int(j[1])) <= 1]
             it = zoek_titel(soort, (titel,), jaar) if soort == "film" else (kand[0] if len(kand) == 1 else None)
         if not it:
             it = nieuw(soort, titel or "Onbekende titel", jaar, status="weg")
@@ -534,7 +537,7 @@ def verwijder(vraag, wie):
             es = arr(cfg, "sonarr", f"/episode?seriesId={nr}")
             if wat == "overal":
                 aantal = sum(map(len, bestand_afleveringen(es).values()))
-                if aantal != vraag.get("aantal") or s.get("title") != vraag.get("titel") or not is_afgelopen(s, es):
+                if aantal != vraag.get("aantal") or s.get("title") != vraag.get("titel") or not (is_afgelopen(s, es) or vraag.get("loopt_nog") is True):
                     raise veranderd
                 overal_weg(cfg, s)
                 na_wissen[(soort, nr)] = [wat, 0]

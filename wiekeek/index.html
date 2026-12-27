@@ -57,7 +57,7 @@ dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);bo
 </div><div class="rij"><p class="info" id="info" role="status"></p><button id="ververs">Verversen</button></div><div id="lijst"></div><button id="meer" hidden>Meer tonen</button></section>
 <p id="melding" class="info" role="status"></p>
 </main>
-<dialog id="vraag" aria-labelledby="vraagtitel"><h2 id="vraagtitel"></h2><div id="vraagtekst"></div><label id="overalrij" style="display:flex;gap:10px;align-items:center;font-weight:400" hidden><input type="checkbox" id="overal" style="width:22px;min-height:22px;margin:0;flex:none">Serie is afgelopen: ook uit Sonarr en Overseerr verwijderen, met alle verzoeken</label><p id="vraagfout" class="fout" role="alert"></p>
+<dialog id="vraag" aria-labelledby="vraagtitel"><h2 id="vraagtitel"></h2><div id="vraagtekst"></div><label id="overalrij" style="display:flex;gap:10px;align-items:center;font-weight:400" hidden><input type="checkbox" id="overal" style="width:22px;min-height:22px;margin:0;flex:none"><span id="overaltekst"></span></label><p id="vraagfout" class="fout" role="alert"></p>
 <div class="knoppen"><button id="wisnee">Annuleren</button><button id="wisja" class="wisja">Definitief verwijderen</button></div></dialog><script>
 const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 let data={items:[]},max=60,timer;
@@ -73,13 +73,13 @@ const klaar=(k,i)=>i.soort=='film'?k.af:!!i.beheer?.op_schijf&&k.gezien==i.behee
 const stand=(k,i)=>i.soort=='film'||!i.beheer?'':!i.beheer.op_schijf?'':klaar(k,i)?'alles gezien tot nu toe':`${k.gezien} van ${i.beheer.op_schijf} gezien`;
 // Lopende serie zonder bestanden: blijft zichtbaar, met wie hem aanvroeg.
 const loopt=i=>i.soort=='serie'&&!!i.beheer&&i.beheer.volgt&&!i.beheer.afgelopen;
-function pil(i){const b=i.beheer,t=[];if(!i.op_plex&&!(loopt(i)&&!b.bestanden))t.push(statussen[i.status]||statussen.weg);else if(b&&!b.bestanden)t.push(loopt(i)?'Wacht op nieuwe afleveringen':'Geen bestand meer');
+function pil(i){const b=i.beheer,t=[];if(i.soort=='serie'&&b&&!b.bestanden)t.push(b.afgelopen?'Gewist, serie is afgelopen':b.volgt?'Gewist, wacht op nieuwe afleveringen':'Gewist, serie loopt nog');else if(!i.op_plex)t.push(statussen[i.status]||statussen.weg);else if(b&&!b.bestanden)t.push('Geen bestand meer');
  if(i.soort=='serie'&&i.kijkers.some(k=>klaar(k,i)))t.push('Alles gezien tot nu toe');return t.map(x=>`<span class="pil">${x}</span>`).join(' ')}
 function beheer(i){const b=i.beheer;if(!b)return'';const r=[];
  if(i.soort=='serie'){r.push(`${afl(b.op_schijf)} op de schijf`);if(b.mist)r.push(`${b.mist} uitgezonden maar nog niet gedownload`);
  r.push(b.volgende?'volgende aflevering '+new Date(b.volgende*1000).toLocaleDateString('nl-NL',{day:'numeric',month:'long'}):b.afgelopen?'serie is afgelopen':'nog geen datum voor een nieuwe aflevering');if(!b.volgt&&!b.afgelopen)r.push('Sonarr volgt deze serie niet')}
  const k=(w,t)=>`<button class="wis" data-wis="${w}" data-item="${i.id}">${t}</button>`;
- const kn=!b.bestanden?(i.soort=='serie'&&b.afgelopen?k('overal','Overal verwijderen'):''):i.soort=='film'?k('alles','Film verwijderen'):(b.bekeken&&b.bekeken<b.bestanden?k('gezien',`Bekeken verwijderen (${b.bekeken})`):'')+k('alles',`Alles verwijderen (${b.bestanden})`);
+ const kn=!b.bestanden?(i.soort=='serie'?k('overal','Overal verwijderen'):''):i.soort=='film'?k('alles','Film verwijderen'):(b.bekeken&&b.bekeken<b.bestanden?k('gezien',`Bekeken verwijderen (${b.bekeken})`):'')+k('alles',`Alles verwijderen (${b.bestanden})`);
  return (r.length?`<h3>Stand</h3>${r.join(' · ')}`:'')+(kn?`<div class="knoppen">${kn}</div>`:'')}
 function kaart(i){const k=i.kijkers[0],a=i.aanvragers;
  const p=/^\/[\w.-]+$/.test(i.poster)?`<img class="poster" loading="lazy" alt="" src="https://image.tmdb.org/t/p/w185${i.poster}">`:`<div class="poster" aria-hidden="true">${esc([...i.titel][0]||'?')}</div>`;
@@ -126,12 +126,13 @@ $('form').onsubmit=async e=>{e.preventDefault();const f=e.target;$('opslaan').di
 let wis=null;
 $('lijst').addEventListener('click',e=>{const b=e.target.closest('[data-wis]');if(!b)return;const i=data.items.find(x=>x.id==b.dataset.item),h=i.beheer,w=b.dataset.wis,film=i.soort=='film',n=film?1:w=='gezien'?h.bekeken:h.bestanden;
  wis={soort:i.soort,id:h.id,titel:h.titel,wat:w,aantal:n};
- $('overalrij').hidden=!(w=='alles'&&!film&&h.afgelopen);$('overal').checked=!$('overalrij').hidden;
+ $('overalrij').hidden=!(w=='alles'&&!film);$('overal').checked=!film&&h.afgelopen;wis.loopt_nog=!film&&!h.afgelopen;
+ $('overaltekst').textContent=h.afgelopen?'Serie is afgelopen: ook uit Sonarr en Overseerr verwijderen, met alle verzoeken':'Toch overal verwijderen, ook uit Sonarr en Overseerr. Je ziet dan niet meer wie hem aanvroeg en nieuwe afleveringen komen niet meer binnen.';
  $('vraagtitel').textContent=w=='overal'?`${h.titel} overal verwijderen?`:film?`${h.titel} verwijderen?`:`${afl(n)} van ${h.titel} verwijderen?`;
- const p=w=='overal'?['De serie is afgelopen en er staan geen afleveringen meer op de schijf. Dit verwijdert hem uit Sonarr en uit Overseerr, met alle verzoeken. Je kunt daarna niet meer zien wie hem aanvroeg.']:[`Dit wist ${film?'de film':w=='alles'?'alle afleveringen op de schijf':'de afleveringen die iemand heeft uitgekeken'}${w=='alles'&&h.grootte?' ('+gb(h.grootte)+')':''} uit ${h.pad}.`];
+ const p=w=='overal'?[(h.afgelopen?'De serie is afgelopen':'Volgens Sonarr loopt deze serie nog. Nieuwe afleveringen komen hierna niet meer binnen. Op dit moment zijn er')+(h.afgelopen?' en er staan':'')+' geen afleveringen meer op de schijf. Dit verwijdert hem uit Sonarr en uit Overseerr, met alle verzoeken. Je kunt daarna niet meer zien wie hem aanvroeg.']:[`Dit wist ${film?'de film':w=='alles'?'alle afleveringen op de schijf':'de afleveringen die iemand heeft uitgekeken'}${w=='alles'&&h.grootte?' ('+gb(h.grootte)+')':''} uit ${h.pad}.`];
  if(w!='overal'&&(film||!h.afgelopen||w=='gezien'))p.push(film?'Het verzoek in Overseerr blijft staan. De film wordt pas weer gedownload als iemand hem opnieuw aanvraagt.':'Het verzoek in Overseerr blijft staan. De gewiste afleveringen worden pas weer gedownload als iemand ze opnieuw aanvraagt.');
  const let_op=[],nu=i.kijkers.filter(k=>k.nu),bezig=i.kijkers.filter(k=>!klaar(k,i)&&!k.nu),nog=i.aanvragers.filter(a=>!a.gekeken).map(a=>a.naam);
- if(!film&&!h.afgelopen){if(!h.volgt)let_op.push('Sonarr volgt deze serie of het laatste seizoen niet, dus nieuwe afleveringen komen niet vanzelf binnen. Zet dat aan in Sonarr.');
+ if(!film&&!h.afgelopen&&w!='overal'){if(!h.volgt)let_op.push('Sonarr volgt deze serie of het laatste seizoen niet, dus nieuwe afleveringen komen niet vanzelf binnen. Zet dat aan in Sonarr.');
  else p.push('Sonarr blijft de serie volgen, dus nieuwe afleveringen worden wel gedownload.'+(h.nieuwe_seizoenen?'':' Nieuwe seizoenen niet: dat staat uit in Sonarr.'))}
  if(nu.length)let_op.push(nu.map(k=>k.naam).join(', ')+' kijkt nu.');
  if(bezig.length)let_op.push('Nog niet klaar: '+bezig.map(k=>k.naam).join(', ')+'.');
