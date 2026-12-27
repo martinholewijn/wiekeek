@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSIE = "1.5.0"  # gelijk houden met config.yaml
+VERSIE = "1.6.0"  # gelijk houden met config.yaml
 HIER = os.path.dirname(os.path.abspath(__file__))
 CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
 POORT = int(os.environ.get("POORT", "8099"))
@@ -19,6 +19,7 @@ VERVERS = 1800
 APPS = ("overseerr", "tautulli")
 BEHEER = ("radarr", "sonarr")  # niet verplicht
 PLEX_TV = os.environ.get("PLEX_TV", "https://plex.tv")
+mensen = {}  # bekende kijkers en aanvragers, voor het scherm Wie is wie
 plex_pin = {}  # lopende koppeling: nummer en apparaat-id
 TITEL_BEWAARTIJD = 30 * 86400
 
@@ -352,7 +353,7 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
             "naam": u.get("displayName") or u.get("plexUsername") or "Onbekend",
             "op": tijd(a.get("createdAt")),
             "seizoenen": sorted(x["seasonNumber"] for x in a.get("seasons") or []),
-            "_id": u.get("plexId"),
+            "_id": u.get("plexId"), "_wie": str(u.get("id")),
             "_namen": {str(n).lower() for n in (u.get("displayName"), u.get("plexUsername")) if n}})
 
     for h in historie:
@@ -405,16 +406,76 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
     return items
 
 
-def rond_af(items):
+def voeg_kijkers_samen(a, b):
+    """Twee accounts van dezelfde persoon worden een kijker."""
+    nieuwst, ander = (a, b) if (a["nu"], a["op"]) >= (b["nu"], b["op"]) else (b, a)
+    uit = {**nieuwst, "_af": a["_af"] | b["_af"], "nu": a["nu"] or b["nu"]}
+    if not nieuwst["aflevering"] and not ander["aflevering"]:  # film
+        uit["af"], uit["procent"] = a["af"] or b["af"], max(a["procent"], b["procent"])
+    return uit
+
+
+def rond_af(items, personen):
+    """Bepaal wie wie is, geef iedereen een naam en maak de lijst per titel af."""
+    alle_k = [k for it in items for k in it["kijkers"]]
+    alle_a = [a for it in items for a in it["aanvragers"]]
+    nummer_bij = {norm(n): str(k["_id"]) for k in alle_k if k["_id"] for n in k["_namen"]}
+    kijkers, aanvragers, herken = {}, {}, {}
+    for k in alle_k:
+        eigen = norm(k["naam"])
+        k["_wie"] = str(k["_id"]) if k["_id"] else nummer_bij.get(eigen, "naam:" + eigen)
+        if k["_id"] or k["_wie"] not in kijkers:
+            kijkers[k["_wie"]] = k["naam"]
+    for a in alle_a:
+        aanvragers.setdefault(a["_wie"], a["naam"])
+        for n in a["_namen"]:
+            herken.setdefault(norm(n), a["_wie"])
+        if a["_id"]:
+            herken["nr" + str(a["_id"])] = a["_wie"]
+    gekozen, namen = personen.get("kijkers") or {}, personen.get("namen") or {}
+    vanzelf = {}
+    for k in alle_k:
+        gok = herken.get("nr" + str(k["_id"])) or next(
+            (herken[norm(n)] for n in sorted(k["_namen"]) if norm(n) in herken), "")
+        if gok:
+            vanzelf[k["_wie"]] = gok
+
+    def persoon(kijker):
+        keus = gekozen.get(kijker)
+        if keus == "geen":
+            return ""
+        return keus if keus in aanvragers else vanzelf.get(kijker, "")
+
     for it in items:
-        lijst = sorted((k for k in it["kijkers"]), key=lambda k: (k["nu"], k["op"]), reverse=True)
+        samen = {}
+        for k in it["kijkers"]:
+            wie = persoon(k["_wie"])
+            k["naam"] = (namen.get(wie) or aanvragers[wie]) if wie else kijkers[k["_wie"]]
+            sleutel = "p" + wie if wie else k["_wie"]
+            samen[sleutel] = voeg_kijkers_samen(samen[sleutel], k) if sleutel in samen else k
+        lijst = sorted(samen.values(), key=lambda k: (k["nu"], k["op"]), reverse=True)
         for a in it["aanvragers"]:
-            a["gekeken"] = any((a["_id"] and str(a["_id"]) == str(k["_id"])) or a["_namen"] & k["_namen"] for k in lijst)
+            a["gekeken"] = "p" + a["_wie"] in samen
+            a["naam"] = namen.get(a["_wie"]) or a["naam"]
         for x in it["aanvragers"] + lijst:
-            x.pop("_id"), x.pop("_namen"), x.pop("_tautulli", None)
+            for veld in ("_id", "_namen", "_wie", "_tautulli"):
+                x.pop(veld, None)
         for k in lijst:
             k["afleveringen"] = len(k["_af"])
         it["kijkers"] = lijst
+    return {"kijkers": [{"id": i, "naam": n, "vanzelf": vanzelf.get(i, "")} for i, n in kijkers.items()],
+            "aanvragers": [{"id": i, "naam": n} for i, n in aanvragers.items()]}
+
+
+def bewaar_personen(vraag, wie):
+    mag(lees("instellingen.json", {}), wie)
+    schoon = {}
+    for deel in ("kijkers", "namen"):
+        d = vraag.get(deel)
+        if not isinstance(d, dict) or len(d) > 500:
+            raise Fout("Ongeldige invoer")
+        schoon[deel] = {str(k)[:200]: str(v).strip()[:60] for k, v in d.items() if str(v).strip()}
+    bewaar("personen.json", schoon)
 
 
 def zoek_beheer(it, lijst, id_veld):
@@ -701,7 +762,7 @@ def ververs():
                 verrijk_met_plex(items, plex_gezien(cfg))
             except Fout as e:
                 let_op = f"{e} Wat je in Plex zelf als gezien markeerde, telt nu niet mee."
-        rond_af(items)
+        bekend = rond_af(items, lees("personen.json", {}))
         beheer_fout = False
         try:
             nieuw_gezien = koppel_beheer(cfg, items)
@@ -714,6 +775,8 @@ def ververs():
             for k in it["kijkers"]:
                 k.pop("_af")
         with slot:
+            mensen.clear()
+            mensen.update(bekend)
             gezien.clear()
             gezien.update(nieuw_gezien)
             staat.update(items=items, bijgewerkt=int(time.time()), fout=None, let_op=let_op)
@@ -795,6 +858,9 @@ class Web(BaseHTTPRequestHandler):
             cfg = lees("instellingen.json", {})
             with slot:
                 self.stuur(200, {**staat, "ingesteld": compleet(cfg), "versie": VERSIE})
+        elif pad == "/api/personen":
+            with slot:
+                self.stuur(200, {**mensen, "gekozen": lees("personen.json", {})})
         elif pad == "/api/instellingen":  # geeft nooit een sleutel terug
             cfg = lees("instellingen.json", {})
             self.stuur(200, {a: {"url": cfg.get(a, {}).get("url", ""),
@@ -807,7 +873,7 @@ class Web(BaseHTTPRequestHandler):
         if self.headers.get("X-Wiekeek") != "1":
             return self.stuur(403, {"fout": "Geweigerd"})
         n = getal(self.headers.get("Content-Length"))
-        if not 0 <= n <= 10000:
+        if not 0 <= n <= 60000:
             return self.stuur(413, {"fout": "Te groot"})
         body = self.rfile.read(n)
         wie = self.headers.get("X-Remote-User-Id") or ""
@@ -822,6 +888,8 @@ class Web(BaseHTTPRequestHandler):
                     staat["bezig"] = True
                     wekker.set()
                 return self.stuur(200, uit)
+            elif self.path == "/api/personen":
+                bewaar_personen(json.loads(body), wie)
             elif self.path == "/api/volgen":
                 mag(lees("instellingen.json", {}), wie)
                 volg_nieuwe(json.loads(body), self.headers.get("X-Remote-User-Name"))

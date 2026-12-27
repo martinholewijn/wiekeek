@@ -7,7 +7,7 @@
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--tekst);font:16px/1.45 system-ui,sans-serif}
 main{max-width:860px;margin:auto;padding:16px 16px 48px}
-header{display:flex;align-items:center;gap:8px;margin-bottom:12px}h1{font-size:22px;margin:0;flex:1}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}h1{font-size:22px;margin:0;flex:1}
 button,input,select{font:inherit;color:inherit;background:var(--vlak);border:1px solid var(--lijn);border-radius:8px;min-height:44px;padding:0 12px}
 button{cursor:pointer}:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .hoofd{background:var(--acc);color:var(--bg);border-color:var(--acc);font-weight:600}
@@ -23,12 +23,12 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:6px 0 0;font-
 .meer{border-top:1px solid var(--lijn);padding:10px 12px;font-size:15px}.meer h3{font-size:14px;margin:8px 0 4px;color:var(--zacht);font-weight:600}
 table{width:100%;border-collapse:collapse}td{padding:5px 8px 5px 0;vertical-align:top}td:last-child{text-align:right;padding-right:0}
 form{background:var(--vlak);border:1px solid var(--lijn);border-radius:10px;padding:16px}form h2{font-size:18px;margin:0 0 4px}
-label{display:block;margin-top:12px;font-weight:600;font-size:15px}label input{width:100%;margin-top:4px;font-weight:400}form p{color:var(--zacht);font-size:14px;margin:4px 0}
+label{display:block;margin-top:12px;font-weight:600;font-size:15px}label input,label select{width:100%;margin-top:4px;font-weight:400}form p{color:var(--zacht);font-size:14px;margin:4px 0}
 .knoppen{flex-wrap:wrap;display:flex;gap:8px;margin-top:16px}.wis{color:var(--fout);border-color:var(--fout)}.wisja{background:var(--fout);border-color:var(--fout);color:var(--bg);font-weight:600}
 dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);border-radius:12px;padding:18px;width:min(440px,calc(100vw - 32px))}dialog::backdrop{background:#000a}dialog h2{font-size:18px;margin:0 0 8px}dialog p{margin:8px 0;overflow-wrap:anywhere}
 #meer{width:100%}.rij{display:flex;align-items:center;gap:8px;margin-bottom:8px}.rij p{flex:1;margin:0}
 </style></head><body><main>
-<header><h1>Wie keek wat <small id="versie" style="display:block;font-size:13px;font-weight:400;color:var(--zacht)"></small></h1><button id="open">Instellingen</button></header>
+<header><h1>Wie keek wat <small id="versie" style="display:block;font-size:13px;font-weight:400;color:var(--zacht)"></small></h1><button id="wieopen" hidden>Wie is wie</button><button id="open">Instellingen</button></header>
 <form id="form" hidden autocomplete="off">
 <h2>Koppelen</h2><p>De sleutels blijven in je Home Assistant en worden nooit meer getoond.</p>
 <label>Adres van Overseerr<input name="ou" type="url" required></label>
@@ -46,6 +46,10 @@ dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);bo
 <p id="plexuitleg" role="status" style="font-size:16px;color:inherit"></p>
 <p id="formfout" class="fout" role="alert"></p>
 <div class="knoppen"><button class="hoofd" id="opslaan">Testen en opslaan</button><button type="button" id="sluit">Sluiten</button></div></form>
+<form id="wieform" hidden autocomplete="off"><h2>Wie is wie</h2>
+<p>Kies bij elke kijker uit Plex wie dat in Overseerr is. Heeft iemand meer accounts, kies dan twee keer dezelfde persoon.</p><div id="wiekijkers"></div>
+<h2 style="margin-top:24px">Namen in de app</h2><p>Laat leeg om de naam uit Overseerr te houden.</p><div id="wienamen"></div>
+<p id="wiefout" class="fout" role="alert"></p><div class="knoppen"><button class="hoofd" id="wieopslaan">Opslaan</button><button type="button" id="wiesluit">Sluiten</button></div></form>
 <section id="lijstdeel" hidden>
 <input id="zoek" type="search" placeholder="Zoek op titel" aria-label="Zoek op titel">
 <div class="filters">
@@ -107,7 +111,7 @@ async function laad(){clearTimeout(timer);let wacht=60000;
  try{const d=await(await fetch('api/data')).json(),anders=d.bijgewerkt!=data.bijgewerkt;data=d;$('versie').textContent='versie '+d.versie;
  if(!d.ingesteld)await formulier();
  $('lijstdeel').hidden=!d.bijgewerkt;$('ververs').disabled=d.bezig;$('ververs').textContent=d.bezig?'Bezig…':'Verversen';
- $('melding').className=d.fout?'fout':'info';$('melding').textContent=d.fout||d.let_op||(d.ingesteld&&!d.bijgewerkt?'Gegevens worden opgehaald. De eerste keer kan dit even duren.':'');
+ $('wieopen').hidden=!d.bijgewerkt;$('melding').className=d.fout?'fout':'info';$('melding').textContent=d.fout||d.let_op||(d.ingesteld&&!d.bijgewerkt?'Gegevens worden opgehaald. De eerste keer kan dit even duren.':'');
  if(d.bijgewerkt&&anders){const w=$('wie').value,n=[...new Set(d.items.flatMap(namen))].sort((a,b)=>a.localeCompare(b,'nl'));
  $('wie').innerHTML='<option value="">Alle aanvragers</option>'+n.map(x=>`<option value="${esc('n:'+x)}">${esc(x)}</option>`).join('')+'<option value="-">Niet via Overseerr</option>';$('wie').value=w;if($('wie').selectedIndex<0)$('wie').value='';toon()}
  if(d.bezig)wacht=1500}catch{$('melding').className='fout';$('melding').textContent='De app is niet bereikbaar.'}timer=setTimeout(laad,wacht)}
@@ -116,7 +120,7 @@ async function formulier(){if(!$('form').hidden)return;const c=await(await fetch
  f.pu.value=c.plex.url||(c.overseerr.url?`http://${new URL(c.overseerr.url).hostname}:32400`:'');f.pu.placeholder='http://192.168.1.x:32400';
  $('plexstand').textContent=c.plex.heeft_sleutel?'Gekoppeld. Ook wat je in Plex als gezien markeert, telt mee.':'Koppel Plex om ook mee te tellen wat je in Plex als gezien markeert of keek voordat Tautulli er was.';
  $('plexknop').textContent=c.plex.heeft_sleutel?'Opnieuw koppelen':'Koppelen met Plex';$('plexuitleg').textContent='';
- $('formfout').textContent='';f.hidden=false}
+ $('formfout').textContent='';$('wieform').hidden=true;f.hidden=false}
 let plexklok;
 $('plexknop').onclick=async()=>{clearTimeout(plexklok);const u=$('plexuitleg');u.className='';u.textContent='Code ophalen…';let tot=Date.now()+14*6e4;
  const mis=t=>{u.className='fout';u.textContent=t};
@@ -148,6 +152,15 @@ $('lijst').addEventListener('click',e=>{const b=e.target.closest('[data-wis]');i
  $('vraagtekst').innerHTML=p.map(x=>`<p>${esc(x)}</p>`).join('')+let_op.map(x=>`<p class="fout">${esc(x)}</p>`).join('');$('vraagfout').textContent='';$('wisja').disabled=false;$('vraag').showModal()});
 $('wisnee').onclick=()=>$('vraag').close();
 $('wisja').onclick=async()=>{$('wisja').disabled=true;$('vraagfout').textContent='';try{const r=await post('api/verwijderen',!$('overalrij').hidden&&$('overal').checked?{...wis,wat:'overal'}:wis);if(r.ok){$('vraag').close();laad();return}$('vraagfout').textContent=(await r.json()).fout}catch{$('vraagfout').textContent='Geen antwoord gekregen. Controleer eerst of er al iets gewist is.'}};
+$('wieopen').onclick=async()=>{const f=$('wieform');if(!f.hidden){f.hidden=true;return}$('wiefout').textContent='';
+ const p=await(await fetch('api/personen')).json(),op=(a,b)=>a.naam.localeCompare(b.naam,'nl'),g=p.gekozen.kijkers||{},n=p.gekozen.namen||{},naam=i=>p.aanvragers.find(a=>a.id==i)?.naam;
+ p.kijkers.sort(op);p.aanvragers.sort(op);
+ $('wiekijkers').innerHTML=p.kijkers.map(k=>`<label>${esc(k.naam)}<select data-kijker="${esc(k.id)}"><option value="">Automatisch: ${k.vanzelf?esc(naam(k.vanzelf)):'niet herkend'}</option>${p.aanvragers.map(a=>`<option value="${esc(a.id)}"${g[k.id]==a.id?' selected':''}>${esc(a.naam)}</option>`).join('')}<option value="geen"${g[k.id]=='geen'?' selected':''}>Niemand uit Overseerr</option></select></label>`).join('')||'<p>Nog geen kijkers gevonden.</p>';
+ $('wienamen').innerHTML=p.aanvragers.map(a=>`<label>${esc(a.naam)}<input data-naam="${esc(a.id)}" maxlength="60" value="${esc(n[a.id]||'')}" placeholder="${esc(a.naam)}"></label>`).join('');
+ $('form').hidden=true;f.hidden=false};
+$('wiesluit').onclick=()=>$('wieform').hidden=true;
+$('wieform').onsubmit=async e=>{e.preventDefault();$('wieopslaan').disabled=true;$('wiefout').textContent='';const pak=(q,a)=>Object.fromEntries([...document.querySelectorAll(q)].map(x=>[x.dataset[a],x.value]));
+ try{const r=await post('api/personen',{kijkers:pak('[data-kijker]','kijker'),namen:pak('[data-naam]','naam')});if(r.ok){$('wieform').hidden=true;laad()}else $('wiefout').textContent=(await r.json()).fout}catch{$('wiefout').textContent='De app is niet bereikbaar.'}$('wieopslaan').disabled=false};
 $('open').onclick=()=>$('form').hidden?formulier():$('form').hidden=true;$('sluit').onclick=()=>$('form').hidden=true;
 $('ververs').onclick=async()=>{await post('api/ververs');laad()};
 $('meer').onclick=()=>{max+=60;toon()};for(const i of['zoek','soort','wie','kijk','plek','volg'])$(i).addEventListener('input',()=>{max=60;toon()});
