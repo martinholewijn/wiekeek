@@ -305,6 +305,12 @@ def kies(per_bestand, wat, bekeken):
             if wat == "alles" or all(nummer_van(e) in bekeken for e in es)}
 
 
+def is_afgelopen(s, afleveringen):
+    """Afgelopen volgens Sonarr, en er staat ook geen aflevering meer gepland."""
+    return s.get("status") == "ended" and not s.get("nextAiring") and not any(
+        tijd(e.get("airDateUtc")) > time.time() for e in afleveringen)
+
+
 def koppel_beheer(cfg, items):
     films = arr(cfg, "radarr", "/movie") if ingevuld(cfg, "radarr") else []
     series = arr(cfg, "sonarr", "/series") if ingevuld(cfg, "sonarr") else []
@@ -343,15 +349,31 @@ def koppel_beheer(cfg, items):
                         and 0 < tijd(e.get("airDateUtc")) < nu),
             "volgt": bool(s.get("monitored") and laatste.get("monitored")),
             "nieuwe_seizoenen": bool(s.get("monitored") and s.get("monitorNewItems", "all") == "all"),
-            "afgelopen": s.get("status") == "ended", "volgende": tijd(s.get("nextAiring"))}
+            "afgelopen": is_afgelopen(s, es), "volgende": tijd(s.get("nextAiring"))}
     return nieuw_gezien
+
+
+def overal_weg(cfg, s):
+    """Haal een afgelopen serie met bestanden uit Sonarr, en met alle verzoeken uit Overseerr."""
+    if not s.get("tvdbId"):
+        raise Fout("Deze serie heeft geen herkenbaar nummer. Er is niets gewist.")
+    # Eerst opzoeken: lukt dat niet, dan is er nog niets gewist.
+    media = {a["media"]["id"] for a in alle_aanvragen(cfg)
+             if a.get("type") == "tv" and (a.get("media") or {}).get("tvdbId") == s["tvdbId"]}
+    arr(cfg, "sonarr", f"/series/{s['id']}?deleteFiles=true&addImportListExclusion=false", "DELETE")
+    c = cfg["overseerr"]
+    try:
+        for m in media:
+            haal("Overseerr", f"{c['url']}/api/v1/media/{m}", {"X-Api-Key": c["sleutel"]}, "DELETE")
+    except Fout as e:
+        raise Fout(f"De serie is uit Sonarr en van de schijf verwijderd, maar niet uit Overseerr. {e}")
 
 
 def verwijder(vraag, wie):
     """Wist bestanden. Eerst niet meer volgen, anders worden ze meteen opnieuw gedownload."""
     cfg = lees("instellingen.json", {})
     soort, nr, wat = vraag.get("soort"), vraag.get("id"), vraag.get("wat")
-    if soort not in ("film", "serie") or type(nr) is not int or wat not in ("alles", "gezien"):
+    if soort not in ("film", "serie") or type(nr) is not int or wat not in ("alles", "gezien", "overal"):
         raise Fout("Ongeldige invoer")
     app = "radarr" if soort == "film" else "sonarr"
     if not ingevuld(cfg, app):
@@ -369,7 +391,16 @@ def verwijder(vraag, wie):
             s = arr(cfg, "sonarr", f"/series/{nr}")
             with slot:
                 bekeken = set(gezien.get(nr, ()))
-            doel = kies(bestand_afleveringen(arr(cfg, "sonarr", f"/episode?seriesId={nr}")), wat, bekeken)
+            es = arr(cfg, "sonarr", f"/episode?seriesId={nr}")
+            if wat == "overal":
+                aantal = sum(map(len, bestand_afleveringen(es).values()))
+                if aantal != vraag.get("aantal") or s.get("title") != vraag.get("titel") or not is_afgelopen(s, es):
+                    raise veranderd
+                overal_weg(cfg, s)
+                na_wissen[(soort, nr)] = [wat, 0]
+                print(f"Overal verwijderd door {wie or 'onbekend'}: {s['title']} ({aantal} afleveringen)", flush=True)
+                return
+            doel = kies(bestand_afleveringen(es), wat, bekeken)
             aantal = sum(map(len, doel.values()))
             if not doel or aantal != vraag.get("aantal") or s.get("title") != vraag.get("titel"):
                 raise veranderd
@@ -395,7 +426,7 @@ def werk_overseerr_bij(cfg, items):
     klaar = []
     for sleutel, stand in list(na_wissen.items()):
         stand[1] += 1
-        if (stand[1] >= 3) if stand[0] == "gezien" else (sleutel not in op_plex):
+        if (stand[1] >= 3) if stand[0] != "alles" else (sleutel not in op_plex):
             klaar.append(sleutel)
         elif stand[1] > 15:
             na_wissen.pop(sleutel, None)
