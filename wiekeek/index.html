@@ -40,6 +40,10 @@ dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);bo
 <label>API-sleutel van Radarr<input name="rs" type="password" autocomplete="new-password"></label>
 <label>Adres van Sonarr<input name="su" type="url"></label>
 <label>API-sleutel van Sonarr<input name="ss" type="password" autocomplete="new-password"></label>
+<h2 style="margin-top:20px">Plex</h2><p id="plexstand"></p>
+<label>Adres van Plex<input name="pu" type="url"></label>
+<div class="knoppen"><button type="button" id="plexknop">Koppelen met Plex</button></div>
+<p id="plexuitleg" role="status" style="font-size:16px;color:inherit"></p>
 <p id="formfout" class="fout" role="alert"></p>
 <div class="knoppen"><button class="hoofd" id="opslaan">Testen en opslaan</button><button type="button" id="sluit">Sluiten</button></div></form>
 <section id="lijstdeel" hidden>
@@ -59,7 +63,7 @@ const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>`&#
 let data={items:[]},max=60,timer;
 const dag=t=>{if(!t)return'';const d=new Date(t*1000),n=new Date(),v=Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-new Date(d.getFullYear(),d.getMonth(),d.getDate()))/864e5);
  return v==0?'vandaag '+d.toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'}):v==1?'gisteren':d.toLocaleDateString('nl-NL',{day:'numeric',month:'short',year:d.getFullYear()==n.getFullYear()?undefined:'numeric'})};
-const hoever=(k,s)=>k.nu?'kijkt nu':[k.aflevering,k.af?(s=='film'?'uitgekeken':''):k.procent+'%'].filter(Boolean).join(', ');
+const hoever=(k,s)=>k.nu?'kijkt nu':!k.op?'gemarkeerd als gezien in Plex':[k.aflevering,k.af?(s=='film'?'uitgekeken':''):k.procent+'%'].filter(Boolean).join(', ');
 const gb=b=>b?(b/1e9).toLocaleString('nl-NL',{maximumFractionDigits:1})+' GB':'';
 const namen=i=>[...new Set(i.aanvragers.map(a=>a.naam))];
 const statussen={wacht:'Wacht op goedkeuring',bezig:'Nog niet binnen',weg:'Niet meer op Plex'};
@@ -81,9 +85,9 @@ function kaart(i){const k=i.kijkers[0],a=i.aanvragers;
  const p=/^\/[\w.-]+$/.test(i.poster)?`<img class="poster" loading="lazy" alt="" src="https://image.tmdb.org/t/p/w185${i.poster}">`:`<div class="poster" aria-hidden="true">${esc([...i.titel][0]||'?')}</div>`;
  return `<details data-id="${i.id}"><summary>${p}<div class="mid"><div class="titel">${esc(i.titel)} <small>${i.jaar||''} ${i.soort}</small></div>${pil(i)}
 <dl><dt>Aangevraagd</dt><dd>${a.length?`${esc(namen(i).join(', '))} <small>${dag(a[0].op)}</small>`:'<small>niet via Overseerr</small>'}</dd>
-<dt>Laatst gezien</dt><dd>${k?`${esc(k.naam)} <small>${dag(k.op)}${hoever(k,i.soort)?' · '+hoever(k,i.soort):''}${stand(k,i)?' · '+stand(k,i):''}</small>`:'<small>nog door niemand</small>'}</dd></dl></div></summary>
+<dt>Laatst gezien</dt><dd>${k?`${esc(k.naam)} <small>${[dag(k.op),hoever(k,i.soort),stand(k,i)].filter(Boolean).join(' · ')}</small>`:'<small>nog door niemand</small>'}</dd></dl></div></summary>
 <div class="meer">${a.length?`<h3>Aangevraagd door</h3><table>${a.map(x=>`<tr><td>${esc(x.naam)}${x.seizoenen.length?` <small>seizoen ${x.seizoenen.join(', ')}</small>`:''}</td><td><small>${dag(x.op)}${x.gekeken?'':' · keek nog niet'}</small></td></tr>`).join('')}</table>`:''}
-<h3>Gekeken door</h3>${i.kijkers.length?`<table>${i.kijkers.map(x=>`<tr><td>${esc(x.naam)}${i.soort=='serie'?` <small>${stand(x,i)||afl(x.afleveringen)+' uitgekeken'}</small>`:''}</td><td><small>${dag(x.op)} · ${hoever(x,i.soort)}</small></td></tr>`).join('')}</table>`:'Nog niemand.'}
+<h3>Gekeken door</h3>${i.kijkers.length?`<table>${i.kijkers.map(x=>`<tr><td>${esc(x.naam)}${i.soort=='serie'?` <small>${stand(x,i)||afl(x.afleveringen)+' uitgekeken'}</small>`:''}</td><td><small>${[dag(x.op),hoever(x,i.soort)].filter(Boolean).join(' · ')}</small></td></tr>${x.mist?.length?`<tr><td colspan="2" style="text-align:left"><small>Nog niet gezien: ${x.mist.join(', ')}${i.beheer.op_schijf-x.gezien>x.mist.length?' en meer':''}</small></td></tr>`:''}`).join('')}</table>`:'Nog niemand.'}
 ${i.toegevoegd||i.grootte?`<h3>Op Plex</h3>${[i.toegevoegd&&'sinds '+dag(i.toegevoegd),gb(i.grootte)].filter(Boolean).join(' · ')}`:''}${beheer(i)}</div></details>`}
 function toon(){const z=$('zoek').value.trim().toLowerCase(),w=$('wie').value,g=$('kijk').value,laatst=i=>i.kijkers[0]?.op||0,nieuw=i=>i.toegevoegd||i.aanvragers[0]?.op||0;
  const open=new Set([...document.querySelectorAll('details[open]')].map(d=>d.dataset.id));
@@ -104,7 +108,17 @@ async function laad(){clearTimeout(timer);let wacht=60000;
  if(d.bezig)wacht=1500}catch{$('melding').className='fout';$('melding').textContent='De app is niet bereikbaar.'}timer=setTimeout(laad,wacht)}
 async function formulier(){if(!$('form').hidden)return;const c=await(await fetch('api/instellingen')).json(),f=$('form');
  for(const[a,u,s,p]of[['overseerr','ou','os',5055],['tautulli','tu','ts',8181],['radarr','ru','rs',7878],['sonarr','su','ss',8989]]){f[u].value=c[a].url;f[u].placeholder=`http://192.168.1.x:${p}`;f[s].value='';f[s].placeholder=c[a].heeft_sleutel?'Opgeslagen, leeg laten om te houden':''}
+ f.pu.value=c.plex.url||(c.overseerr.url?`http://${new URL(c.overseerr.url).hostname}:32400`:'');f.pu.placeholder='http://192.168.1.x:32400';
+ $('plexstand').textContent=c.plex.heeft_sleutel?'Gekoppeld. Ook wat je in Plex als gezien markeert, telt mee.':'Koppel Plex om ook mee te tellen wat je in Plex als gezien markeert of keek voordat Tautulli er was.';
+ $('plexknop').textContent=c.plex.heeft_sleutel?'Opnieuw koppelen':'Koppelen met Plex';$('plexuitleg').textContent='';
  $('formfout').textContent='';f.hidden=false}
+let plexklok;
+$('plexknop').onclick=async()=>{clearTimeout(plexklok);const u=$('plexuitleg');u.className='';u.textContent='Code ophalen…';let tot=Date.now()+14*6e4;
+ const mis=t=>{u.className='fout';u.textContent=t};
+ try{const r=await post('api/plex/start'),d=await r.json();if(!r.ok)return mis(d.fout);
+ u.innerHTML=`Ga naar <a href="https://plex.tv/link" target="_blank" rel="noopener" style="color:var(--acc)">plex.tv/link</a>, log in als eigenaar van de server en vul deze code in: <strong style="font-size:24px;letter-spacing:.12em">${esc(d.code)}</strong>`;
+ const kijk=async()=>{if($('form').hidden||Date.now()>tot)return;try{const r=await post('api/plex/klaar',{url:$('form').pu.value}),d=await r.json();
+  if(!r.ok)return mis(d.fout);if(d.klaar){u.textContent='';$('plexstand').textContent='Gekoppeld. De gegevens worden bijgewerkt.';$('plexknop').textContent='Opnieuw koppelen';return laad()}}catch{}plexklok=setTimeout(kijk,4000)};plexklok=setTimeout(kijk,4000)}catch{mis('De app is niet bereikbaar.')}};
 const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-Wiekeek':'1'},body:JSON.stringify(b||{})});
 $('form').onsubmit=async e=>{e.preventDefault();const f=e.target;$('opslaan').disabled=true;$('formfout').textContent='';
  try{const r=await post('api/instellingen',{overseerr:{url:f.ou.value,sleutel:f.os.value},tautulli:{url:f.tu.value,sleutel:f.ts.value},radarr:{url:f.ru.value,sleutel:f.rs.value},sonarr:{url:f.su.value,sleutel:f.ss.value}});

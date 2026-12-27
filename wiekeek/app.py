@@ -4,7 +4,7 @@
 Met Radarr en Sonarr erbij kan de gebruiker bestanden wissen. Verzoeken in Overseerr en de
 titels zelf blijven altijd staan; de app wist nooit iets zonder bevestiging.
 """
-import json, os, re, threading, time, unicodedata
+import json, os, re, threading, time, unicodedata, uuid
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -17,6 +17,8 @@ ALLEEN_IP = os.environ.get("ALLEEN_IP", "")  # in Home Assistant: alleen via de 
 VERVERS = 1800
 APPS = ("overseerr", "tautulli")
 BEHEER = ("radarr", "sonarr")  # niet verplicht
+PLEX_TV = os.environ.get("PLEX_TV", "https://plex.tv")
+plex_pin = {}  # lopende koppeling: nummer en apparaat-id
 TITEL_BEWAARTIJD = 30 * 86400
 
 slot = threading.Lock()
@@ -66,7 +68,13 @@ def haal(app, url, headers=None, methode="GET", body=None):
         data = None if body is None else json.dumps(body).encode()
         kop = {**(headers or {}), **({"Content-Type": "application/json"} if data else {})}
         with opener.open(urllib.request.Request(url, data, kop, method=methode), timeout=60) as r:
-            return json.load(r) if methode == "GET" else None
+            ruw = r.read()
+            if methode == "GET":
+                return json.loads(ruw)
+            try:
+                return json.loads(ruw)
+            except ValueError:
+                return None
     except urllib.error.HTTPError as e:
         if e.code in (401, 403) or (app == "Tautulli" and e.code == 400):
             raise Fout(f"{app} weigert de API-sleutel. Controleer hem bij Instellingen.")
@@ -87,6 +95,119 @@ def overseerr(cfg, pad):
 def arr(cfg, naam, pad, methode="GET", body=None):
     c = cfg[naam]
     return haal(naam.capitalize(), f"{c['url']}/api/v3{pad}", {"X-Api-Key": c["sleutel"]}, methode, body)
+
+
+def plex_kop(client, sleutel=None):
+    return {"Accept": "application/json", "X-Plex-Product": "Wie keek wat", "X-Plex-Client-Identifier": client,
+            **({"X-Plex-Token": sleutel} if sleutel else {})}
+
+
+def plex(cfg, pad, **par):
+    c = cfg["plex"]
+    q = "?" + urllib.parse.urlencode(par) if par else ""
+    return haal("Plex", c["url"] + pad + q, plex_kop(c["client"], c["sleutel"])).get("MediaContainer") or {}
+
+
+def plex_alles(cfg, pad, **par):
+    rijen, stap = [], 1000
+    while True:
+        d = plex(cfg, pad, **par, **{"X-Plex-Container-Start": len(rijen), "X-Plex-Container-Size": stap})
+        deel = d.get("Metadata") or []
+        rijen += deel
+        if len(deel) < stap or len(rijen) >= getal(d.get("totalSize") or 10**9):
+            return rijen
+
+
+def plex_gezien(cfg):
+    """Wat Plex zelf als gezien kent. Dat dekt ook handmatig markeren en kijken van voor Tautulli."""
+    namen = {a["id"]: a.get("name") or "" for a in plex(cfg, "/accounts").get("Account") or []}
+    eigen, films = [], set()
+    for lib in plex(cfg, "/library/sections").get("Directory") or []:
+        pad = f"/library/sections/{lib['key']}/all"
+        if lib.get("type") == "movie":
+            films |= {str(m["ratingKey"]) for m in plex_alles(cfg, pad, type=1) if getal(m.get("viewCount"))}
+        elif lib.get("type") == "show":
+            eigen += [(str(m.get("grandparentRatingKey")), getal(m.get("parentIndex")), getal(m.get("index")))
+                      for m in plex_alles(cfg, pad, type=4) if getal(m.get("viewCount"))]
+    anderen = [h for h in plex_alles(cfg, "/status/sessions/history/all", sort="viewedAt:desc")
+               if h.get("accountID") not in (0, 1, None) and h.get("type") in ("movie", "episode")]
+    return {"eigenaar": namen.get(1) or "Eigenaar van Plex", "afleveringen": eigen, "films": films,
+            "namen": namen, "anderen": anderen}
+
+
+def verrijk_met_plex(items, p):
+    op_rk = {(it["soort"], rk): it for it in items for rk in it["_rk"]}
+
+    def kijker(it, naam):
+        for k in it["kijkers"]:
+            if naam.lower() in k["_namen"]:
+                return k
+        k = nieuwe_kijker(naam, None, {naam.lower()})
+        it["kijkers"].append(k)
+        return k
+
+    for rk, s, e in p["afleveringen"]:
+        it = op_rk.get(("serie", rk))
+        if it:
+            kijker(it, p["eigenaar"])["_af"].add((s, e))
+    for rk in p["films"]:
+        it = op_rk.get(("film", rk))
+        if it:
+            k = kijker(it, p["eigenaar"])
+            k["af"], k["procent"] = True, 100
+    for h in p["anderen"]:
+        naam = p["namen"].get(h["accountID"])
+        film = h["type"] == "movie"
+        rk = h.get("ratingKey") if film else (h.get("grandparentKey") or "").rsplit("/", 1)[-1]
+        it = op_rk.get(("film" if film else "serie", str(rk)))
+        if not naam or not it:
+            continue
+        k = kijker(it, naam)
+        if film:
+            k["af"], k["procent"] = True, 100
+        else:
+            k["_af"].add((getal(h.get("parentIndex")), getal(h.get("index"))))
+        if not k["_tautulli"] and getal(h.get("viewedAt")) > k["op"]:
+            k["op"] = getal(h.get("viewedAt"))
+            k["aflevering"] = "" if film else f"S{getal(h.get('parentIndex'))} A{getal(h.get('index'))}"
+            k["af"], k["procent"] = True, 100
+
+
+def plex_start(wie):
+    cfg = lees("instellingen.json", {})
+    mag(cfg, wie)
+    client = (cfg.get("plex") or {}).get("client") or str(uuid.uuid4())
+    d = haal("Plex", PLEX_TV + "/api/v2/pins", plex_kop(client), "POST", {}) or {}
+    if not d.get("code"):
+        raise Fout("Plex gaf geen koppelcode. Probeer het later opnieuw.")
+    plex_pin.clear()
+    plex_pin.update(id=d["id"], client=client)
+    return {"code": d["code"]}
+
+
+def plex_klaar(vraag, wie):
+    cfg = lees("instellingen.json", {})
+    mag(cfg, wie)
+    if not plex_pin:
+        raise Fout("Begin opnieuw met koppelen.")
+    url = nette_url("Plex", vraag.get("url"), "32400")
+    d = haal("Plex", f"{PLEX_TV}/api/v2/pins/{plex_pin['id']}", plex_kop(plex_pin["client"]))
+    if not d.get("authToken"):
+        return {"klaar": False}
+    nieuw = {**cfg, "eigenaar": cfg.get("eigenaar") or wie,
+             "plex": {"url": url, "sleutel": d["authToken"], "client": plex_pin["client"]}}
+    plex(nieuw, "/accounts")  # lukt alleen bij je eigen server
+    bewaar("instellingen.json", nieuw)
+    plex_pin.clear()
+    return {"klaar": True}
+
+
+def nette_url(naam, url, poort):
+    url = str(url or "").strip().rstrip("/")
+    d = urllib.parse.urlsplit(url)
+    if d.scheme not in ("http", "https") or not d.hostname or d.query or d.username:
+        raise Fout(f"Het adres van {naam} klopt niet. Voorbeeld: http://192.168.1.x:{poort}")
+    return url
 
 
 def tautulli(cfg, cmd, **par):
@@ -164,12 +285,21 @@ def titels_ophalen(cfg, sleutels):
     return cache
 
 
+def nieuwe_kijker(naam, nr, namen):
+    return {"naam": naam, "op": 0, "procent": 0, "af": False, "nu": False, "aflevering": "",
+            "_af": set(), "_id": nr, "_namen": namen, "_tautulli": False}
+
+
+def zonder_jaar(t):
+    return re.sub(r"\s*\((19|20)\d\d\)$", "", str(t or ""))
+
+
 def voeg_samen(bibliotheek, aanvragen, titels, historie):
     items, op_sleutel, op_titel = [], {}, {}
 
     def nieuw(soort, titel, jaar, **extra):
         it = {"soort": soort, "titel": titel, "jaar": jaar, "poster": "", "op_plex": False,
-              "toegevoegd": 0, "grootte": 0, "status": "", "beheer": None, "_ids": set(), "aanvragers": [], "_plays": [], **extra}
+              "toegevoegd": 0, "grootte": 0, "status": "", "beheer": None, "_ids": set(), "_rk": set(), "aanvragers": [], "_plays": [], **extra}
         items.append(it)
         op_titel.setdefault((soort, norm(titel)), []).append(it)
         return it
@@ -190,6 +320,7 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
         it = nieuw(soort, r["title"], getal(r.get("year")), op_plex=True,
                    toegevoegd=getal(r.get("added_at")), grootte=getal(r.get("file_size")))
         op_sleutel[(soort, str(r["rating_key"]))] = it
+        it["_rk"].add(str(r["rating_key"]))
 
     op_tmdb = {}
     for a in sorted(aanvragen, key=lambda a: a["id"]):
@@ -233,6 +364,9 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
         it = op_sleutel.get((soort, str(rk)))
         if not it:  # Plex gaf de titel een nieuw nummer, of hij is verwijderd
             kand = op_titel.get((soort, norm(titel)), [])
+            if not kand and soort == "serie":  # 'Paradise' en 'Paradise (2025)' zijn dezelfde
+                kand = [x for x in items if x["soort"] == "serie" and x["op_plex"]
+                        and norm(zonder_jaar(x["titel"])) == norm(zonder_jaar(titel))]
             it = zoek_titel(soort, (titel,), jaar) if soort == "film" else (kand[0] if len(kand) == 1 else None)
         if not it:
             it = nieuw(soort, titel or "Onbekende titel", jaar, status="weg")
@@ -244,9 +378,9 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
         kijkers = {}
         for h in it.pop("_plays"):
             naam = h.get("friendly_name") or h.get("user") or "Onbekend"
-            k = kijkers.setdefault(str(h.get("user_id") or naam), {
-                "naam": naam, "op": 0, "procent": 0, "af": False, "nu": False, "aflevering": "",
-                "_af": set(), "_id": h.get("user_id"), "_namen": {naam.lower(), str(h.get("user")).lower()}})
+            k = kijkers.setdefault(str(h.get("user_id") or naam), nieuwe_kijker(
+                naam, h.get("user_id"), {naam.lower(), str(h.get("user")).lower()}))
+            k["_tautulli"] = True
             af = getal(h.get("watched_status")) == 1
             pct = min(getal(h.get("percent_complete")), 100)
             nu = h.get("state") in ("playing", "paused", "buffering")
@@ -263,15 +397,20 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
                 if code:
                     k["af"], k["procent"] = af, pct
             k["nu"] = k["nu"] or nu
-        lijst = sorted(kijkers.values(), key=lambda k: (k["nu"], k["op"]), reverse=True)
+        it["kijkers"] = list(kijkers.values())
+    return items
+
+
+def rond_af(items):
+    for it in items:
+        lijst = sorted((k for k in it["kijkers"]), key=lambda k: (k["nu"], k["op"]), reverse=True)
         for a in it["aanvragers"]:
             a["gekeken"] = any((a["_id"] and str(a["_id"]) == str(k["_id"])) or a["_namen"] & k["_namen"] for k in lijst)
         for x in it["aanvragers"] + lijst:
-            x.pop("_id"), x.pop("_namen")
+            x.pop("_id"), x.pop("_namen"), x.pop("_tautulli", None)
         for k in lijst:
             k["afleveringen"] = len(k["_af"])
         it["kijkers"] = lijst
-    return items
 
 
 def zoek_beheer(it, lijst, id_veld):
@@ -338,6 +477,7 @@ def koppel_beheer(cfg, items):
         schijf = {nummer_van(e) for x in per.values() for e in x if e["seasonNumber"] > 0}
         for k in it["kijkers"]:
             k["gezien"] = len(schijf & k["_af"])
+            k["mist"] = ["S%d A%d" % n for n in sorted(schijf - k["_af"])[:8]]
         seizoenen = [x for x in s.get("seasons") or [] if x["seasonNumber"] > 0]
         laatste = max(seizoenen, key=lambda x: x["seasonNumber"], default={})
         it["beheer"] = {
@@ -524,21 +664,28 @@ def ververs():
                  for a in aanvragen if a.get("media")}
         items = voeg_samen(bieb, aanvragen, titels_ophalen(cfg, nodig), historie)
         let_op, nieuw_gezien = None, {}
+        if ingevuld(cfg, "plex"):
+            try:
+                verrijk_met_plex(items, plex_gezien(cfg))
+            except Fout as e:
+                let_op = f"{e} Wat je in Plex zelf als gezien markeerde, telt nu niet mee."
+        rond_af(items)
+        beheer_fout = False
         try:
             nieuw_gezien = koppel_beheer(cfg, items)
         except Fout as e:  # de lijst zelf blijft bruikbaar
-            let_op = f"{e} Verwijderen kan nu niet."
+            let_op, beheer_fout = f"{e} Verwijderen kan nu niet.", True
             for it in items:
                 it["beheer"] = None
         for it in items:
-            it.pop("_ids")
+            it.pop("_ids"), it.pop("_rk")
             for k in it["kijkers"]:
                 k.pop("_af")
         with slot:
             gezien.clear()
             gezien.update(nieuw_gezien)
             staat.update(items=items, bijgewerkt=int(time.time()), fout=None, let_op=let_op)
-        if na_wissen and not let_op:
+        if na_wissen and not beheer_fout:
             werk_overseerr_bij(cfg, items)
     except Fout as e:
         staat["fout"] = str(e)
@@ -566,16 +713,14 @@ def mag(cfg, wie):
 def stel_in(nieuw, wie):
     cfg = lees("instellingen.json", {})
     mag(cfg, wie)
-    uit = {"eigenaar": cfg.get("eigenaar") or wie}
+    uit = {"eigenaar": cfg.get("eigenaar") or wie, **({"plex": cfg["plex"]} if cfg.get("plex") else {})}
     for a in APPS + BEHEER:
         n, oud = nieuw.get(a) or {}, cfg.get(a, {})
         url = str(n.get("url") or "").strip().rstrip("/")
         sleutel = str(n.get("sleutel") or "").strip()
         if a in BEHEER and not url:
             continue
-        d = urllib.parse.urlsplit(url)
-        if d.scheme not in ("http", "https") or not d.hostname or d.query or d.username:
-            raise Fout(f"Het adres van {a.capitalize()} klopt niet. Voorbeeld: http://192.168.1.x:5055")
+        url = nette_url(a.capitalize(), url, {"overseerr": 5055, "tautulli": 8181, "radarr": 7878}.get(a, 8989))
         if not sleutel:
             if not oud.get("sleutel") or oud.get("url") != url:
                 raise Fout(f"Vul de API-sleutel van {a.capitalize()} in.")
@@ -621,7 +766,7 @@ class Web(BaseHTTPRequestHandler):
         elif pad == "/api/instellingen":  # geeft nooit een sleutel terug
             cfg = lees("instellingen.json", {})
             self.stuur(200, {a: {"url": cfg.get(a, {}).get("url", ""),
-                                 "heeft_sleutel": bool(cfg.get(a, {}).get("sleutel"))} for a in APPS + BEHEER})
+                                 "heeft_sleutel": bool(cfg.get(a, {}).get("sleutel"))} for a in APPS + BEHEER + ("plex",)})
         else:
             self.stuur(404, {"fout": "Niet gevonden"})
 
@@ -637,6 +782,14 @@ class Web(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/instellingen":
                 stel_in(json.loads(body), wie)
+            elif self.path == "/api/plex/start":
+                return self.stuur(200, plex_start(wie))
+            elif self.path == "/api/plex/klaar":
+                uit = plex_klaar(json.loads(body), wie)
+                if uit["klaar"]:
+                    staat["bezig"] = True
+                    wekker.set()
+                return self.stuur(200, uit)
             elif self.path == "/api/verwijderen":
                 mag(lees("instellingen.json", {}), wie)
                 verwijder(json.loads(body), self.headers.get("X-Remote-User-Name"))
