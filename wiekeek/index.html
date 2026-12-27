@@ -112,7 +112,7 @@ $('lijst').addEventListener('click',e=>{const b=e.target.closest('[data-wis]');i
  wis={soort:i.soort,id:h.id,titel:h.titel,wat:w,aantal:n};
  $('vraagtitel').textContent=film?`${h.titel} verwijderen?`:`${afl(n)} van ${h.titel} verwijderen?`;
  const p=[`Dit wist ${film?'de film':w=='alles'?'alle afleveringen op de schijf':'de afleveringen die iemand heeft uitgekeken'}${w=='alles'&&h.grootte?' ('+gb(h.grootte)+')':''} uit ${h.pad}.`];
- p.push(film?'Het verzoek in Overseerr blijft staan. De film wordt niet opnieuw gedownload.':'Het verzoek in Overseerr blijft staan. De gewiste afleveringen worden niet opnieuw gedownload.');
+ p.push(film?'Het verzoek in Overseerr blijft staan. De film wordt pas weer gedownload als iemand hem opnieuw aanvraagt.':'Het verzoek in Overseerr blijft staan. De gewiste afleveringen worden pas weer gedownload als iemand ze opnieuw aanvraagt.');
  const let_op=[],nu=i.kijkers.filter(k=>k.nu),bezig=i.kijkers.filter(k=>!klaar(k,i)&&!k.nu),nog=i.aanvragers.filter(a=>!a.gekeken).map(a=>a.naam);
  if(!film&&!h.afgelopen){if(!h.volgt)let_op.push('Sonarr volgt deze serie of het laatste seizoen niet, dus nieuwe afleveringen komen niet vanzelf binnen. Zet dat aan in Sonarr.');
  else p.push('Sonarr blijft de serie volgen, dus nieuwe afleveringen worden wel gedownload.'+(h.nieuwe_seizoenen?'':' Nieuwe seizoenen niet: dat staat uit in Sonarr.'))}

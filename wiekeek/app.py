@@ -413,6 +413,56 @@ def werk_overseerr_bij(cfg, items):
     print("Overseerr gevraagd de beschikbaarheid bij te werken.", flush=True)
 
 
+def volg_opnieuw_aangevraagd(cfg):
+    """Een nieuw verzoek in Overseerr moet gewiste afleveringen weer laten downloaden.
+
+    Overseerr zet alleen het seizoen op volgen. Stond dat al aan, dan blijven losse afleveringen
+    die na het wissen niet meer gevolgd worden overgeslagen. Elk verzoek wordt een keer verwerkt.
+    """
+    aanvragen = overseerr(cfg, "/request?take=50&skip=0&filter=all&sort=added")["results"]
+    stand = lees("aanvragen.json", None)
+    if stand is None:  # eerste keer: oude verzoeken met rust laten
+        bewaar("aanvragen.json", {"vanaf": max((a["id"] for a in aanvragen), default=0), "klaar": []})
+        return
+    nieuw = [a for a in aanvragen if a["id"] > stand["vanaf"] and a["id"] not in stand["klaar"]
+             and a.get("type") == "tv" and a.get("status") in (2, 5)]
+    if not nieuw:
+        return
+    series = arr(cfg, "sonarr", "/series")
+    nu = time.time()
+    for a in nieuw:
+        tvdb = (a.get("media") or {}).get("tvdbId")
+        s = next((x for x in series if tvdb and x.get("tvdbId") == tvdb), None)
+        es = arr(cfg, "sonarr", f"/episode?seriesId={s['id']}") if s else []
+        if not es:  # Overseerr of Sonarr is nog bezig; na een dag niet meer proberen
+            if nu - tijd(a.get("createdAt")) > 86400:
+                stand["klaar"].append(a["id"])
+            continue
+        seizoenen = {x["seasonNumber"] for x in a.get("seasons") or []}
+        doel = [e for e in es if e["seasonNumber"] in seizoenen and not e.get("hasFile") and not e.get("monitored")]
+        if doel:
+            arr(cfg, "sonarr", "/episode/monitor", "PUT", {"episodeIds": [e["id"] for e in doel], "monitored": True})
+            for nr in sorted({e["seasonNumber"] for e in doel if 0 < tijd(e.get("airDateUtc")) < nu}):
+                arr(cfg, "sonarr", "/command", "POST", {"name": "SeasonSearch", "seriesId": s["id"], "seasonNumber": nr})
+            print(f"Opnieuw aangevraagd: {s['title']}, {len(doel)} afleveringen worden weer gevolgd en gezocht.", flush=True)
+        stand["klaar"].append(a["id"])
+    bewaar("aanvragen.json", stand)
+
+
+def aanvraaglus():
+    while True:
+        try:
+            cfg = lees("instellingen.json", {})
+            if compleet(cfg) and ingevuld(cfg, "sonarr"):
+                with wisslot:
+                    volg_opnieuw_aangevraagd(cfg)
+        except Fout as e:
+            print("Nieuwe aanvragen controleren lukte niet:", e, flush=True)
+        except Exception as e:
+            print("Onverwachte fout bij aanvragen:", type(e).__name__, e, flush=True)
+        time.sleep(SNEL)
+
+
 def ingevuld(cfg, a):
     return bool(cfg.get(a, {}).get("url") and cfg.get(a, {}).get("sleutel"))
 
@@ -577,5 +627,6 @@ class Web(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=lus, daemon=True).start()
+    threading.Thread(target=aanvraaglus, daemon=True).start()
     print(f"Wie keek wat draait op poort {POORT}", flush=True)
     ThreadingHTTPServer(("", POORT), Web).serve_forever()
