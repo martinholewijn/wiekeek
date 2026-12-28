@@ -10,11 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSIE = "1.9.0"  # gelijk houden met config.yaml
+VERSIE = "1.10.0"  # gelijk houden met config.yaml
 HIER = os.path.dirname(os.path.abspath(__file__))
 CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
+OPTIES = os.environ.get("OPTIES", "/data/options.json")  # opties van de HA-app
 POORT = int(os.environ.get("POORT", "8099"))
 ALLEEN_IP = os.environ.get("ALLEEN_IP", "")  # in Home Assistant: alleen via de HA-login
+STIL = 183 * 86400  # zo lang niets mee gebeurd: zes maanden niet bekeken
 KLEIN = 5  # procent; minder telt als per ongeluk gestart
 VERVERS = 1800
 APPS = ("overseerr", "tautulli")
@@ -315,7 +317,7 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
 
     def nieuw(soort, titel, jaar, **extra):
         it = {"soort": soort, "titel": titel, "jaar": jaar, "poster": "", "op_plex": False,
-              "toegevoegd": 0, "grootte": 0, "status": "", "beheer": None, "_ids": set(), "_rk": set(), "aanvragers": [], "_plays": [], **extra}
+              "toegevoegd": 0, "grootte": 0, "status": "", "beheer": None, "stil": False, "_ids": set(), "_rk": set(), "aanvragers": [], "_plays": [], **extra}
         items.append(it)
         op_titel.setdefault((soort, norm(titel)), []).append(it)
         return it
@@ -549,6 +551,39 @@ def niemand_meer(it, schijf):
     return {n for n in schijf if mag_weg(n)}
 
 
+def is_stil(it, nieuwste=0):
+    """Zes maanden niet bekeken, niet aangevraagd en niets nieuws bijgekomen."""
+    if not it["toegevoegd"] or not it["beheer"]["bestanden"]:
+        return False
+    momenten = [it["toegevoegd"], nieuwste] + [a["op"] for a in it["aanvragers"]]
+    for k in it["kijkers"]:
+        if k["nu"]:
+            return False
+        if not k["klein"]:
+            momenten += [k["op"], k["uit"]]
+    return max(momenten) < time.time() - STIL
+
+
+def maandmelding(items):
+    """Stuur eens per maand twee getallen naar een automatisering in Home Assistant, geen titels of namen."""
+    try:
+        with open(OPTIES, encoding="utf-8") as f:
+            url = json.load(f).get("melding_url")
+    except (OSError, ValueError):
+        return
+    nu = time.gmtime()
+    maand = time.strftime("%Y-%m", nu)
+    if not url or nu.tm_hour < 9 or lees("melding.json", {}).get("maand") == maand:
+        return
+    stil = {(it["soort"], it["beheer"]["id"]): it["beheer"]["grootte"] for it in items if it["stil"]}
+    if stil:
+        haal("Home Assistant", url, None, "POST", {
+            "aantal": len(stil), "films": sum(s == "film" for s, _ in stil),
+            "series": sum(s == "serie" for s, _ in stil), "gb": round(sum(stil.values()) / 1e9)})
+        print(f"Maandelijkse melding gestuurd: {len(stil)} titels.", flush=True)
+    bewaar("melding.json", {"maand": maand})
+
+
 def vrije_ruimte(cfg):
     """Vrije ruimte per soort, gemeten op de mappen waar Radarr en Sonarr in opslaan."""
     uit = {}
@@ -584,6 +619,7 @@ def koppel_beheer(cfg, items):
             if m:
                 it["beheer"] = {"id": m["id"], "titel": m["title"], "pad": m.get("path", ""),
                                 "bestanden": int(bool(m.get("hasFile"))), "grootte": getal(m.get("sizeOnDisk"))}
+                it["stil"] = is_stil(it)
         else:
             s = zoek_beheer(it, series, "tvdbId")
             if s:
@@ -622,6 +658,7 @@ def koppel_beheer(cfg, items):
             "volgt": bool(s.get("monitored") and laatste.get("monitored")),
             "nieuwe_seizoenen": bool(s.get("monitored") and s.get("monitorNewItems", "all") == "all"),
             "afgelopen": is_afgelopen(s, es), "volgende": tijd(s.get("nextAiring"))}
+        it["stil"] = is_stil(it, max((tijd(e.get("airDateUtc")) for x in per.values() for e in x), default=0))
     return nieuw_gezien
 
 
@@ -842,7 +879,7 @@ def ververs():
         except Fout as e:  # de lijst zelf blijft bruikbaar
             let_op, beheer_fout = f"{e} Verwijderen kan nu niet.", True
             for it in items:
-                it["beheer"] = None
+                it["beheer"], it["stil"] = None, False
         for it in items:
             it.pop("_ids"), it.pop("_rk")
             for k in it["kijkers"]:
@@ -854,6 +891,11 @@ def ververs():
             gezien.clear()
             gezien.update(nieuw_gezien)
             staat.update(items=items, bijgewerkt=int(time.time()), fout=None, let_op=let_op, vrij=vrij)
+        if not beheer_fout:
+            try:
+                maandmelding(items)
+            except Fout as e:
+                print("Melding sturen lukte niet:", e, flush=True)
         if na_wissen and not beheer_fout:
             try:
                 werk_overseerr_bij(cfg, items)

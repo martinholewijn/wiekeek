@@ -62,7 +62,7 @@ dialog{background:var(--vlak);color:var(--tekst);border:1px solid var(--lijn);bo
 <div class="filters">
 <select id="soort" aria-label="Soort"><option value="">Films en series</option><option value="film">Films</option><option value="serie">Series</option></select>
 <select id="wie" aria-label="Aangevraagd door"></select>
-<select id="kijk" aria-label="Gekeken"><option value="">Wel/niet gekeken</option><option value="klaar">Helemaal gezien</option><option value="vrager">Aanvrager is klaar</option><option value="iemand">Minstens één is klaar</option><option value="bezig">Nog bezig</option><option value="nooit">Door niemand gekeken</option><option value="aanvrager">Aanvrager keek nog niet</option><option value="ander">Alleen anderen keken</option></select>
+<select id="kijk" aria-label="Gekeken"><option value="">Wel/niet gekeken</option><option value="klaar">Helemaal gezien</option><option value="vrager">Aanvrager is klaar</option><option value="iemand">Minstens één is klaar</option><option value="bezig">Nog bezig</option><option value="nooit">Door niemand gekeken</option><option value="stil">Zes maanden niet bekeken</option><option value="aanvrager">Aanvrager keek nog niet</option><option value="ander">Alleen anderen keken</option></select>
 <select id="plek" aria-label="Aanwezig"><option value="plex">Op Plex of wacht</option><option value="">Ook verwijderd</option></select>
 <select id="volg" aria-label="Volgorde" style="grid-column:1/-1"><option value="gekeken">Laatst gekeken eerst</option><option value="begin">Laatst begonnen eerst</option><option value="nieuw">Nieuwste eerst</option><option value="oud">Langst niet gekeken eerst</option><option value="groot">Grootste eerst</option><option value="titel">Titel A–Z</option></select>
 </div><div class="rij"><p class="info" id="info" role="status"></p><button id="ververs">Verversen</button></div>
@@ -121,7 +121,7 @@ function toon(){const z=$('zoek').value.trim().toLowerCase(),w=$('wie').value,g=
  const open=new Set([...document.querySelectorAll('details[open]')].map(d=>d.dataset.id));
  let l=data.items.filter(i=>(!z||i.titel.toLowerCase().includes(z))&&(!$('soort').value||i.soort==$('soort').value)&&(!$('plek').value||i.op_plex||loopt(i))
  &&(!w||(w=='-'?!i.aanvragers.length:i.aanvragers.some(a=>'n:'+a.naam==w)))
- &&(!g||(g=='klaar'?allen(i):g=='vrager'?vragers(i):g=='bezig'?onderweg(i).length>0:g=='iemand'?i.kijkers.some(k=>klaar(k,i)):g=='nooit'?!echt(i).length:i.aanvragers.length&&(g=='aanvrager'?i.aanvragers.some(a=>!a.gekeken):echt(i).length&&i.aanvragers.every(a=>!a.gekeken)))));
+ &&(!g||(g=='klaar'?allen(i):g=='vrager'?vragers(i):g=='bezig'?onderweg(i).length>0:g=='iemand'?i.kijkers.some(k=>klaar(k,i)):g=='stil'?i.stil:g=='nooit'?!echt(i).length:i.aanvragers.length&&(g=='aanvrager'?i.aanvragers.some(a=>!a.gekeken):echt(i).length&&i.aanvragers.every(a=>!a.gekeken)))));
  const s={gekeken:(a,b)=>(b.kijkers[0]?.nu||0)-(a.kijkers[0]?.nu||0)||laatst(b)-laatst(a)||nieuw(b)-nieuw(a),nieuw:(a,b)=>nieuw(b)-nieuw(a),oud:(a,b)=>(laatst(a)||nieuw(a))-(laatst(b)||nieuw(b)),begin:(a,b)=>Math.max(0,...b.kijkers.map(k=>k.begin))-Math.max(0,...a.kijkers.map(k=>k.begin)),groot:(a,b)=>ruimte(b)-ruimte(a),titel:(a,b)=>a.titel.localeCompare(b.titel,'nl')};
  l.sort(s[$('volg').value]);$('lijst').innerHTML=l.slice(0,max).map(kaart).join('');
  document.querySelectorAll('details').forEach(d=>d.open=open.has(d.dataset.id));
