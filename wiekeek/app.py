@@ -4,13 +4,13 @@
 Met Radarr en Sonarr erbij kan de gebruiker bestanden wissen. Verzoeken in Overseerr en de
 titels zelf blijven altijd staan; de app wist nooit iets zonder bevestiging.
 """
-import json, os, re, threading, time, unicodedata, uuid
+import json, os, re, signal, threading, time, unicodedata, uuid
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSIE = "1.10.0"  # gelijk houden met config.yaml
+VERSIE = "1.10.1"  # gelijk houden met config.yaml
 HIER = os.path.dirname(os.path.abspath(__file__))
 CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
 OPTIES = os.environ.get("OPTIES", "/data/options.json")  # opties van de HA-app
@@ -1034,7 +1034,15 @@ class Web(BaseHTTPRequestHandler):
         pass
 
 
+def stop_netjes(*_):
+    """Home Assistant vraagt om te stoppen: maak een lopende wisopdracht eerst af."""
+    wisslot.acquire(timeout=8)
+    print("Wie keek wat is gestopt.", flush=True)
+    os._exit(0)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop_netjes)
     na_wissen.update({(s, n): [w, k] for s, n, w, k in lees("na_wissen.json", [])})
     threading.Thread(target=lus, daemon=True).start()
     threading.Thread(target=aanvraaglus, daemon=True).start()
