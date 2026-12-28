@@ -1,5 +1,5 @@
 name: Wie keek wat
-version: "1.8.0"
+version: "1.9.0"
 slug: wiekeek
 description: Laat zien wie een film of serie aanvroeg (Overseerr) en wie hem het laatst keek (Tautulli)
 arch:

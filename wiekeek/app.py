@@ -10,11 +10,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSIE = "1.8.0"  # gelijk houden met config.yaml
+VERSIE = "1.9.0"  # gelijk houden met config.yaml
 HIER = os.path.dirname(os.path.abspath(__file__))
 CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
 POORT = int(os.environ.get("POORT", "8099"))
 ALLEEN_IP = os.environ.get("ALLEEN_IP", "")  # in Home Assistant: alleen via de HA-login
+KLEIN = 5  # procent; minder telt als per ongeluk gestart
 VERVERS = 1800
 APPS = ("overseerr", "tautulli")
 BEHEER = ("radarr", "sonarr")  # niet verplicht
@@ -26,10 +27,11 @@ TITEL_BEWAARTIJD = 30 * 86400
 slot = threading.Lock()
 wekker = threading.Event()
 wisslot = threading.Lock()
+nalot = threading.Lock()
 na_wissen = {}  # (soort, id) -> [wat, aantal keer gekeken]: Overseerr moet dit nog bijwerken
 SNEL = int(os.environ.get("SNEL", "120"))  # na wissen vaker kijken of Plex de titel kwijt is
-gezien = {}  # Sonarr-id -> afleveringen (seizoen, nummer) die iemand heeft uitgekeken
-staat = {"items": [], "bijgewerkt": None, "fout": None, "let_op": None, "bezig": False}
+gezien = {}  # Sonarr-id -> afleveringen (seizoen, nummer) die niemand meer hoeft te zien
+staat = {"items": [], "bijgewerkt": None, "fout": None, "let_op": None, "vrij": {}, "bezig": False}
 
 
 class Fout(Exception):
@@ -300,7 +302,7 @@ def vroegste(a, b):
 
 def nieuwe_kijker(naam, nr, namen):
     return {"naam": naam, "op": 0, "procent": 0, "af": False, "nu": False, "aflevering": "",
-            "begin": 0, "uit": 0,  # eerste keer gestart, laatste keer iets uitgekeken
+            "_max": 0, "begin": 0, "uit": 0,  # eerste keer gestart, laatste keer iets uitgekeken
             "_af": set(), "_id": nr, "_namen": namen, "_tautulli": False}
 
 
@@ -406,6 +408,7 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
             code = "S%d A%d" % nummer if it["soort"] == "serie" else ""
             if af and code:
                 k["_af"].add(nummer)
+            k["_max"] = max(k["_max"], pct)
             k["begin"] = vroegste(k["begin"], getal(h.get("started")) or getal(h.get("date")))
             if af:
                 k["uit"] = max(k["uit"], op)
@@ -424,7 +427,7 @@ def voeg_samen(bibliotheek, aanvragen, titels, historie):
 def voeg_kijkers_samen(a, b):
     """Twee accounts van dezelfde persoon worden een kijker."""
     nieuwst, ander = (a, b) if (a["nu"], a["op"]) >= (b["nu"], b["op"]) else (b, a)
-    uit = {**nieuwst, "_af": a["_af"] | b["_af"], "nu": a["nu"] or b["nu"],
+    uit = {**nieuwst, "_af": a["_af"] | b["_af"], "nu": a["nu"] or b["nu"], "_max": max(a["_max"], b["_max"]),
            "begin": vroegste(a["begin"], b["begin"]), "uit": max(a["uit"], b["uit"])}
     if not nieuwst["aflevering"] and not ander["aflevering"]:  # film
         uit["af"], uit["procent"] = a["af"] or b["af"], max(a["procent"], b["procent"])
@@ -469,14 +472,16 @@ def rond_af(items, personen):
             k["naam"] = (namen.get(wie) or aanvragers[wie]) if wie else kijkers[k["_wie"]]
             sleutel = "p" + wie if wie else k["_wie"]
             samen[sleutel] = voeg_kijkers_samen(samen[sleutel], k) if sleutel in samen else k
-        lijst = sorted(samen.values(), key=lambda k: (k["nu"], k["op"]), reverse=True)
+        for k in samen.values():  # per ongeluk gestart: nooit verder dan een paar procent
+            k["klein"] = not (k["nu"] or k["af"] or k["_af"]) and k["_max"] < KLEIN
+        lijst = sorted(samen.values(), key=lambda k: (not k["klein"], k["nu"], k["op"]), reverse=True)
         for a in it["aanvragers"]:
             k = samen.get("p" + a["_wie"])
-            a["gekeken"] = k is not None
+            a["gekeken"] = k is not None and not k["klein"]
             a["kijker"] = next((n for n, x in enumerate(lijst) if x is k), None)
             a["naam"] = namen.get(a["_wie"]) or a["naam"]
         for x in it["aanvragers"] + lijst:
-            for veld in ("_id", "_namen", "_wie", "_tautulli"):
+            for veld in ("_id", "_namen", "_wie", "_tautulli", "_max"):
                 x.pop(veld, None)
         for k in lijst:
             k["afleveringen"] = len(k["_af"])
@@ -521,10 +526,46 @@ def nummer_van(e):
     return e["seasonNumber"], e["episodeNumber"]
 
 
-def kies(per_bestand, wat, bekeken):
-    """Bestanden om te wissen. Bij 'gezien' moet elke aflevering in het bestand bekeken zijn."""
-    return {f: es for f, es in per_bestand.items()
-            if wat == "alles" or all(nummer_van(e) in bekeken for e in es)}
+def kies(per_bestand, wat, bekeken, seizoen=None):
+    """Bestanden om te wissen. Elke aflevering in een bestand moet aan de keuze voldoen."""
+    def hoort(e):
+        return (wat == "alles" or (wat == "gezien" and nummer_van(e) in bekeken)
+                or (wat == "seizoen" and e["seasonNumber"] == seizoen))
+    return {f: es for f, es in per_bestand.items() if all(map(hoort, es))}
+
+
+def niemand_meer(it, schijf):
+    """Afleveringen die bekeken zijn, en ook door de aanvrager en iedereen die nog bezig is."""
+    echt = [k for k in it["kijkers"] if not k["klein"]]
+    bezig = [k["_af"] for k in echt if k["begin"] and schijf - k["_af"]]
+
+    def mag_weg(n):
+        for a in it["aanvragers"]:
+            if a["seizoenen"] and n[0] not in a["seizoenen"]:
+                continue
+            if a["kijker"] is None or n not in it["kijkers"][a["kijker"]]["_af"]:
+                return False
+        return any(n in k["_af"] for k in echt) and all(n in af for af in bezig)
+    return {n for n in schijf if mag_weg(n)}
+
+
+def vrije_ruimte(cfg):
+    """Vrije ruimte per soort, gemeten op de mappen waar Radarr en Sonarr in opslaan."""
+    uit = {}
+    for app, soort in (("radarr", "films"), ("sonarr", "series")):
+        try:
+            if ingevuld(cfg, app):
+                vrij = {getal(m.get("freeSpace")) for m in arr(cfg, app, "/rootfolder")} - {0}
+                if vrij:
+                    uit[soort] = max(vrij)
+        except Fout:
+            pass
+    return uit
+
+
+def bewaar_na_wissen():
+    with nalot:
+        bewaar("na_wissen.json", [[s, n, *v] for (s, n), v in list(na_wissen.items())])
 
 
 def is_afgelopen(s, afleveringen):
@@ -552,8 +593,8 @@ def koppel_beheer(cfg, items):
         afl = dict(zip(met, p.map(lambda i: arr(cfg, "sonarr", f"/episode?seriesId={i}"), met)))
     nieuw_gezien, nu = {}, time.time()
     for it, s in paren:
-        for k in it["kijkers"]:
-            nieuw_gezien.setdefault(s["id"], set()).update(k["_af"])
+        weg = niemand_meer(it, {nummer_van(e) for e in afl[s["id"]] if e.get("hasFile")})
+        nieuw_gezien[s["id"]] = nieuw_gezien.get(s["id"], weg) & weg
     for it, s in paren:
         es = afl[s["id"]]
         per = bestand_afleveringen(es)
@@ -563,10 +604,18 @@ def koppel_beheer(cfg, items):
             k["mist"] = ["S%d A%d" % n for n in sorted(schijf - k["_af"])[:8]]
         seizoenen = [x for x in s.get("seasons") or [] if x["seasonNumber"] > 0]
         laatste = max(seizoenen, key=lambda x: x["seasonNumber"], default={})
+        maat = {x["seasonNumber"]: getal((x.get("statistics") or {}).get("sizeOnDisk")) for x in s.get("seasons") or []}
+        per_seizoen = []
+        for nr in sorted({e["seasonNumber"] for x in per.values() for e in x}):
+            hier = {nummer_van(e) for x in per.values() for e in x if e["seasonNumber"] == nr}
+            per_seizoen.append({"nr": nr, "bestanden": sum(map(len, kies(per, "seizoen", (), nr).values())),
+                                "afleveringen": len(hier), "grootte": maat.get(nr, 0),
+                                "klaar": [n for n, k in enumerate(it["kijkers"]) if hier <= k["_af"]]})
         it["beheer"] = {
             "id": s["id"], "titel": s["title"], "pad": s.get("path", ""),
+            "seizoenen": per_seizoen,
             "bestanden": sum(map(len, per.values())), "op_schijf": len(schijf),
-            "bekeken": sum(map(len, kies(per, "gezien", nieuw_gezien.get(s["id"], set())).values())),
+            "bekeken": sum(map(len, kies(per, "gezien", nieuw_gezien[s["id"]]).values())),
             "grootte": getal((s.get("statistics") or {}).get("sizeOnDisk")),
             "mist": sum(1 for e in es if e["seasonNumber"] > 0 and e.get("monitored") and not e.get("hasFile")
                         and 0 < tijd(e.get("airDateUtc")) < nu),
@@ -624,7 +673,10 @@ def verwijder(vraag, wie):
     """Wist bestanden. Eerst niet meer volgen, anders worden ze meteen opnieuw gedownload."""
     cfg = lees("instellingen.json", {})
     soort, nr, wat = vraag.get("soort"), vraag.get("id"), vraag.get("wat")
-    if soort not in ("film", "serie") or type(nr) is not int or wat not in ("alles", "gezien", "overal"):
+    if soort not in ("film", "serie") or type(nr) is not int or wat not in ("alles", "gezien", "overal", "seizoen"):
+        raise Fout("Ongeldige invoer")
+    seizoen = vraag.get("seizoen")
+    if (soort == "film" and wat != "alles") or (wat == "seizoen" and type(seizoen) is not int):
         raise Fout("Ongeldige invoer")
     app = "radarr" if soort == "film" else "sonarr"
     if not ingevuld(cfg, app):
@@ -649,9 +701,10 @@ def verwijder(vraag, wie):
                     raise veranderd
                 overal_weg(cfg, s)
                 na_wissen[(soort, nr)] = [wat, 0]
+                bewaar_na_wissen()
                 print(f"Overal verwijderd door {wie or 'onbekend'}: {s['title']} ({aantal} afleveringen)", flush=True)
                 return
-            doel = kies(bestand_afleveringen(es), wat, bekeken)
+            doel = kies(bestand_afleveringen(es), wat, bekeken, seizoen)
             aantal = sum(map(len, doel.values()))
             if not doel or aantal != vraag.get("aantal") or s.get("title") != vraag.get("titel"):
                 raise veranderd
@@ -664,7 +717,9 @@ def verwijder(vraag, wie):
         except Fout as e:
             raise Fout(f"Het wissen is niet (helemaal) gelukt; controleer {app.capitalize()}. {e}")
     na_wissen[(soort, nr)] = [wat, 0]
-    print(f"Gewist door {wie or 'onbekend'}: {vraag['titel']} ({soort}, {wat}, {aantal})", flush=True)
+    bewaar_na_wissen()
+    soortwis = f"seizoen {seizoen}" if wat == "seizoen" else wat
+    print(f"Gewist door {wie or 'onbekend'}: {vraag['titel']} ({soort}, {soortwis}, {aantal})", flush=True)
 
 
 def werk_overseerr_bij(cfg, items):
@@ -792,14 +847,18 @@ def ververs():
             it.pop("_ids"), it.pop("_rk")
             for k in it["kijkers"]:
                 k.pop("_af")
+        vrij = vrije_ruimte(cfg)
         with slot:
             mensen.clear()
             mensen.update(bekend)
             gezien.clear()
             gezien.update(nieuw_gezien)
-            staat.update(items=items, bijgewerkt=int(time.time()), fout=None, let_op=let_op)
+            staat.update(items=items, bijgewerkt=int(time.time()), fout=None, let_op=let_op, vrij=vrij)
         if na_wissen and not beheer_fout:
-            werk_overseerr_bij(cfg, items)
+            try:
+                werk_overseerr_bij(cfg, items)
+            finally:
+                bewaar_na_wissen()
     except Fout as e:
         staat["fout"] = str(e)
     except Exception as e:  # de lus moet blijven draaien
@@ -913,7 +972,10 @@ class Web(BaseHTTPRequestHandler):
                 volg_nieuwe(json.loads(body), self.headers.get("X-Remote-User-Name"))
             elif self.path == "/api/verwijderen":
                 mag(lees("instellingen.json", {}), wie)
-                verwijder(json.loads(body), self.headers.get("X-Remote-User-Name"))
+                vraag = json.loads(body)
+                verwijder(vraag, self.headers.get("X-Remote-User-Name"))
+                if vraag.get("reeks"):  # er volgen er meer; daarna ververst de pagina in een keer
+                    return self.stuur(200, {"ok": True})
             elif self.path != "/api/ververs":
                 return self.stuur(404, {"fout": "Niet gevonden"})
             staat["bezig"] = True
@@ -931,6 +993,7 @@ class Web(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    na_wissen.update({(s, n): [w, k] for s, n, w, k in lees("na_wissen.json", [])})
     threading.Thread(target=lus, daemon=True).start()
     threading.Thread(target=aanvraaglus, daemon=True).start()
     print(f"Wie keek wat draait op poort {POORT}", flush=True)
