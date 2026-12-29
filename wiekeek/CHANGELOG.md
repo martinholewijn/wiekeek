@@ -1,5 +1,9 @@
 # Wijzigingen
 
+## 1.10.3
+
+- Ook films krijgen een groen label zodra de aanvrager de film heeft gezien.
+
 ## 1.10.2
 
 - Het groene label "heeft alles gezien" verschijnt alleen nog als de aanvrager de serie helemaal heeft gezien, niet als een ander dat heeft.

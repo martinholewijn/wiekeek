@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSIE = "1.10.2"  # gelijk houden met config.yaml
+VERSIE = "1.10.3"  # gelijk houden met config.yaml
 HIER = os.path.dirname(os.path.abspath(__file__))
 CONFIG_MAP = os.environ.get("CONFIG_MAP", os.path.join(HIER, "config"))
 OPTIES = os.environ.get("OPTIES", "/data/options.json")  # opties van de HA-app

@@ -100,9 +100,9 @@ const stand=(k,i)=>i.soort=='film'||!i.beheer?'':!i.beheer.op_schijf?'':klaar(k,
 // Lopende serie zonder bestanden: blijft zichtbaar, met wie hem aanvroeg.
 const loopt=i=>i.soort=='serie'&&!!i.beheer&&i.beheer.volgt&&!i.beheer.afgelopen;
 function pil(i){const b=i.beheer,t=[];if(i.soort=='serie'&&b&&!b.bestanden)t.push(b.afgelopen?'Gewist, serie is afgelopen':b.volgt?'Gewist, wacht op nieuwe afleveringen':'Gewist, serie loopt nog');else if(!i.op_plex)t.push(statussen[i.status]||statussen.weg);else if(b&&!b.bestanden)t.push('Geen bestand meer');
- // Groen is alleen voor de aanvrager: dat een ander alles zag, zegt niet dat de serie weg kan.
- const kl=i.soort=='serie'?[...new Set(i.aanvragers.filter(a=>a.kijker!=null&&klaar(i.kijkers[a.kijker],i)).map(a=>a.naam))]:[];
- return t.map(x=>`<span class="pil stil">${x}</span>`).concat(kl.length?`<span class="pil">${esc(kl.join(', '))} ${kl.length==1?'heeft':'hebben'} alles gezien</span>`:[]).join(' ')}
+ // Groen is alleen voor de aanvrager: dat een ander alles zag, zegt niet dat de titel weg kan.
+ const film=i.soort=='film',kl=!film||i.op_plex&&(!b||b.bestanden)?[...new Set(i.aanvragers.filter(a=>a.kijker!=null&&klaar(i.kijkers[a.kijker],i)).map(a=>a.naam))]:[];
+ return t.map(x=>`<span class="pil stil">${x}</span>`).concat(kl.length?`<span class="pil">${esc(kl.join(', '))} ${kl.length==1?'heeft':'hebben'} ${film?'de film':'alles'} gezien</span>`:[]).join(' ')}
 function beheer(i){const b=i.beheer;if(!b)return'';const r=[];
  if(i.soort=='serie'){r.push(`${afl(b.op_schijf)} op de schijf`);if(b.mist)r.push(`${b.mist} uitgezonden maar nog niet gedownload`);
  r.push(b.volgende?'volgende aflevering '+new Date(b.volgende*1000).toLocaleDateString('nl-NL',{day:'numeric',month:'long'}):b.afgelopen?'serie is afgelopen':'nog geen datum voor een nieuwe aflevering');if(!b.afgelopen)r.push(!b.volgt?'nieuwe afleveringen komen niet vanzelf binnen':b.nieuwe_seizoenen?'nieuwe afleveringen komen vanzelf binnen':'nieuwe seizoenen komen niet vanzelf binnen')}
