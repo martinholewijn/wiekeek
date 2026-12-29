@@ -20,6 +20,7 @@ summary{display:flex;gap:12px;padding:10px;cursor:pointer;list-style:none}summar
 .mid{flex:1;min-width:0}.titel{font-weight:650;overflow-wrap:anywhere}.titel small{font-weight:400;color:var(--zacht);font-size:14px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:6px 0 0;font-size:15px}dt{color:var(--zacht)}dd{margin:0;min-width:0;overflow-wrap:anywhere}dd small,td small{color:var(--zacht);font-size:14px}
 .pil{display:inline-block;font-size:13px;padding:1px 8px;border-radius:20px;background:var(--accvlak);color:var(--acc);font-weight:600}
+.pil.stil{background:var(--bg);color:var(--zacht)}
 .meer{border-top:1px solid var(--lijn);padding:10px 12px;font-size:15px}.meer h3{font-size:14px;margin:8px 0 4px;color:var(--zacht);font-weight:600}
 table{width:100%;border-collapse:collapse}td{padding:5px 8px 5px 0;vertical-align:top}td:last-child{text-align:right;padding-right:0}
 form{background:var(--vlak);border:1px solid var(--lijn);border-radius:10px;padding:16px}form h2{font-size:18px;margin:0 0 4px}
@@ -99,7 +100,9 @@ const stand=(k,i)=>i.soort=='film'||!i.beheer?'':!i.beheer.op_schijf?'':klaar(k,
 // Lopende serie zonder bestanden: blijft zichtbaar, met wie hem aanvroeg.
 const loopt=i=>i.soort=='serie'&&!!i.beheer&&i.beheer.volgt&&!i.beheer.afgelopen;
 function pil(i){const b=i.beheer,t=[];if(i.soort=='serie'&&b&&!b.bestanden)t.push(b.afgelopen?'Gewist, serie is afgelopen':b.volgt?'Gewist, wacht op nieuwe afleveringen':'Gewist, serie loopt nog');else if(!i.op_plex)t.push(statussen[i.status]||statussen.weg);else if(b&&!b.bestanden)t.push('Geen bestand meer');
- const kl=i.soort=='serie'?i.kijkers.filter(k=>klaar(k,i)):[];if(kl.length)t.push(allen(i)?'Alles gezien tot nu toe':esc(kl.map(k=>k.naam).join(', '))+(kl.length==1?' heeft':' hebben')+' alles gezien');return t.map(x=>`<span class="pil">${x}</span>`).join(' ')}
+ // Groen is alleen voor de aanvrager: dat een ander alles zag, zegt niet dat de serie weg kan.
+ const kl=i.soort=='serie'?[...new Set(i.aanvragers.filter(a=>a.kijker!=null&&klaar(i.kijkers[a.kijker],i)).map(a=>a.naam))]:[];
+ return t.map(x=>`<span class="pil stil">${x}</span>`).concat(kl.length?`<span class="pil">${esc(kl.join(', '))} ${kl.length==1?'heeft':'hebben'} alles gezien</span>`:[]).join(' ')}
 function beheer(i){const b=i.beheer;if(!b)return'';const r=[];
  if(i.soort=='serie'){r.push(`${afl(b.op_schijf)} op de schijf`);if(b.mist)r.push(`${b.mist} uitgezonden maar nog niet gedownload`);
  r.push(b.volgende?'volgende aflevering '+new Date(b.volgende*1000).toLocaleDateString('nl-NL',{day:'numeric',month:'long'}):b.afgelopen?'serie is afgelopen':'nog geen datum voor een nieuwe aflevering');if(!b.afgelopen)r.push(!b.volgt?'nieuwe afleveringen komen niet vanzelf binnen':b.nieuwe_seizoenen?'nieuwe afleveringen komen vanzelf binnen':'nieuwe seizoenen komen niet vanzelf binnen')}

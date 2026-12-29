@@ -1,5 +1,10 @@
 # Wijzigingen
 
+## 1.10.2
+
+- Het groene label "heeft alles gezien" verschijnt alleen nog als de aanvrager de serie helemaal heeft gezien, niet als een ander dat heeft.
+- Andere labels, zoals "Gewist, wacht op nieuwe afleveringen", zijn nu grijs.
+
 ## 1.10.1
 
 - De app sluit netjes af als Home Assistant daarom vraagt en maakt een lopende wisopdracht eerst af.
